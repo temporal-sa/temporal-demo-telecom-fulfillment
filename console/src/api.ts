@@ -1,7 +1,7 @@
 // The console's view of the fulfilment API. Types and constants mirror fulfilment/src/domain.ts.
 
 export type RowStatus = 'BEGIN' | 'RQ' | 'AP' | 'PAX' | 'CN' | 'AC' | 'CE';
-export type ProductCode = 'BROADBAND_SUPERFAST' | 'BB_FIBRE_UNLIMITED_PRO' | 'SKY_TV' | 'NETFLIX';
+export type ProductCode = 'BROADBAND_SUPERFAST' | 'BROADBAND_FULL_FIBRE' | 'TV' | 'NETFLIX';
 export type BundleBehaviour = 'REVERT' | 'PROVIDE';
 export type LineStatus = 'PROVISIONING' | 'ACTIVE' | 'CANCELLED' | 'MIGRATED' | 'CEASED';
 export type StepState = 'pending' | 'running' | 'waiting' | 'done' | 'undoing' | 'undone' | 'dropped';
@@ -9,8 +9,8 @@ export type Mode = 'healthy' | 'slow' | 'failing';
 
 export const PRODUCTS: Record<ProductCode, { name: string; short: string; broadband: boolean }> = {
   BROADBAND_SUPERFAST: { name: 'Broadband Superfast', short: 'Superfast', broadband: true },
-  BB_FIBRE_UNLIMITED_PRO: { name: 'Broadband Fibre Unlimited Pro', short: 'Fibre Pro', broadband: true },
-  SKY_TV: { name: 'Sky TV', short: 'Sky TV', broadband: false },
+  BROADBAND_FULL_FIBRE: { name: 'Broadband Full Fibre', short: 'Full Fibre', broadband: true },
+  TV: { name: 'TV', short: 'TV', broadband: false },
   NETFLIX: { name: 'Netflix', short: 'Netflix', broadband: false },
 };
 export const PRODUCT_CODES = Object.keys(PRODUCTS) as ProductCode[];

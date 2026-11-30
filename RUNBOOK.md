@@ -25,7 +25,7 @@ A healthy start: the console says "Live · updated" with the current time, **Dow
 
 ### 1. One order, three products
 
-Click **New order**, keep Broadband Superfast, Sky TV and Netflix, and click **Place order (3 products)**. The console opens the customer with the broadband line selected. All three lines reach AP within a second or two, each waiting at a different gate.
+Click **New order**, keep Broadband Superfast, TV and Netflix, and click **Place order (3 products)**. The console opens the customer with the broadband line selected. All three lines reach AP within a second or two, each waiting at a different gate.
 
 Point at the route on the broadband line: the provider order and the hub ran in parallel in stage 1; activation is stage 2. The line is "Waiting for KIT_DELIVERED".
 
@@ -35,9 +35,9 @@ Proof: **Open portfolio in Temporal UI**. The portfolio Workflow is Running, wit
 
 ### 2. Upgrade before activation (REVERT)
 
-On the broadband line, click **Upgrade to Fibre Pro**, keep **REVERT**, and click **Place upgrade order**.
+On the broadband line, click **Upgrade to Full Fibre**, keep **REVERT**, and click **Place upgrade order**.
 
-The console switches to the new Fibre Pro line, "Held until … is released". Click the old line in the table. It's at PAX: the hub is undone (a recall was booked), and the provider order is "Undoing", waiting for the provider to confirm. Click **Send CANCEL_ORDER_COMPLETED**. The old line goes to CN. Open the Fibre Pro line: it has moved to AP with three parallel steps. Send **KIT_DELIVERED**, **ENGINEER_VISIT_COMPLETED** and **DATA_ACTIVATED**, and it reaches AC with "Billing since …".
+The console switches to the new Full Fibre line, "Held until … is released". Click the old line in the table. It's at PAX: the hub is undone (a recall was booked), and the provider order is "Undoing", waiting for the provider to confirm. Click **Send CANCEL_ORDER_COMPLETED**. The old line goes to CN. Open the Full Fibre line: it has moved to AP with three parallel steps. Send **KIT_DELIVERED**, **ENGINEER_VISIT_COMPLETED** and **DATA_ACTIVATED**, and it reaches AC with "Billing since …".
 
 Say: "The upgrade is just another order on the portfolio. The portfolio checked it against what the customer holds, then told the old line to revert. The old line undid what it had done, step by step, and only then let the upgrade go to the provider. Billing never started for the old line."
 
@@ -56,21 +56,21 @@ Proof: in the Temporal UI, the old line's `line-…` Workflow is Completed and a
 
 ### 4. Cancel one product of an order
 
-On the customer from beat 1, select the Netflix line and click **Cancel this line**, then **Place cancellation order**. Netflix goes AP -> PAX -> CN (the partner account is deactivated). Sky TV carries on: send **BOX_DELIVERED** and it's Active.
+On the customer from beat 1, select the Netflix line and click **Cancel this line**, then **Place cancellation order**. Netflix goes AP -> PAX -> CN (the partner account is deactivated). TV carries on: send **BOX_DELIVERED** and it's Active.
 
-Then cease a live line: on Sky TV (now Active), click **Cease this line**, then **Place cease order**. The portfolio starts a cease Workflow: the **Cease** card shows billing stopped and the box recall, and the row goes AC -> CE. The Sky TV line's own Workflow had already completed when it activated; the cease gets what to undo from the plan the line handed the portfolio.
+Then cease a live line: on TV (now Active), click **Cease this line**, then **Place cease order**. The portfolio starts a cease Workflow: the **Cease** card shows billing stopped and the box recall, and the row goes AC -> CE. The TV line's own Workflow had already completed when it activated; the cease gets what to undo from the plan the line handed the portfolio.
 
-Then try **Add products** with Broadband Superfast selected. The portfolio refuses it: "the customer already has Broadband Fibre Unlimited Pro …; raise an upgrade on it instead". Nothing is written to the Workflow's history for a refused order.
+Then try **Add products** with Broadband Superfast selected. The portfolio refuses it: "the customer already has Broadband Full Fibre …; raise an upgrade on it instead". Nothing is written to the Workflow's history for a refused order.
 
 ### 5. Change a route while lines are running
 
 Place an order for a new customer with just Broadband Superfast, and leave it waiting for its hub.
 
-Open **Product routes** -> Broadband Superfast -> **Draft a new version from v1**. Describe it ("The engineer brings the hub"), **Remove** the Send Sky Broadband Hub step, and **Add step** in Provision: name "Engineer installs the hub", action **Book an engineer visit**, gate **ENGINEER_VISIT_COMPLETED**. Click **Add**, then **Publish v2**.
+Open **Product routes** -> Broadband Superfast -> **Draft a new version from v1**. Describe it ("The engineer brings the hub"), **Remove** the Send Broadband Hub step, and **Add step** in Provision: name "Engineer installs the hub", action **Book an engineer visit**, gate **ENGINEER_VISIT_COMPLETED**. Click **Add**, then **Publish v2**.
 
 Go back to the customer's line. It's still on v1, still waiting for its hub. A new order now gets v2.
 
-On the v1 line, the **Route version** card offers v2: "Adds Engineer installs the hub. Removes Send Sky Broadband Hub." Tick **Undo what the removed steps already did (compensate)** and click **Move to v2 at the next gate**. The provider order stays done, the hub is recalled ("From v1: Send Sky Broadband Hub, Undone"), and the line waits for the engineer.
+On the v1 line, the **Route version** card offers v2: "Adds Engineer installs the hub. Removes Send Broadband Hub." Tick **Undo what the removed steps already did (compensate)** and click **Move to v2 at the next gate**. The provider order stays done, the hub is recalled ("From v1: Send Broadband Hub, Undone"), and the line waits for the engineer.
 
 Say: "The process is code: the gates, the undo, billing, the row state model. Which steps a product takes is configuration, versioned. A line reads its route once, so it's recorded in its history and a later change can't pull it out from under it. Moving a line is a deliberate operator action, with a choice about compensation."
 

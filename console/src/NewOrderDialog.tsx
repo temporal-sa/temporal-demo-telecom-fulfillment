@@ -30,7 +30,7 @@ export function NewOrderDialog({ open, accountId, onClose, onPlaced }: Props) {
 
   const items: OrderItem[] = [
     ...(broadband ? [{ type: 'ADD' as const, product: broadband }] : []),
-    ...(tv ? [{ type: 'ADD' as const, product: 'SKY_TV' as const }] : []),
+    ...(tv ? [{ type: 'ADD' as const, product: 'TV' as const }] : []),
     ...(netflix ? [{ type: 'ADD' as const, product: 'NETFLIX' as const }] : []),
   ];
 
@@ -58,7 +58,7 @@ export function NewOrderDialog({ open, accountId, onClose, onPlaced }: Props) {
         </div>
         <fieldset className="choices">
           <legend className="small">Broadband</legend>
-          {(['', 'BROADBAND_SUPERFAST', 'BB_FIBRE_UNLIMITED_PRO'] as const).map((code) => (
+          {(['', 'BROADBAND_SUPERFAST', 'BROADBAND_FULL_FIBRE'] as const).map((code) => (
             <label className="choice" key={code || 'none'}>
               <input type="radio" name="broadband" checked={broadband === code} onChange={() => setBroadband(code)} />
               <span>{code ? PRODUCTS[code].name : 'No broadband'}</span>
@@ -69,7 +69,7 @@ export function NewOrderDialog({ open, accountId, onClose, onPlaced }: Props) {
           <legend className="small">Add-ons</legend>
           <label className="choice">
             <input type="checkbox" checked={tv} onChange={(e) => setTv(e.target.checked)} />
-            <span>Sky TV (Sky Stream box)</span>
+            <span>TV (set-top box)</span>
           </label>
           <label className="choice">
             <input type="checkbox" checked={netflix} onChange={(e) => setNetflix(e.target.checked)} />

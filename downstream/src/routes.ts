@@ -25,12 +25,12 @@ export const SEED_ROUTES = [
     version: 1,
     description: 'Provider order and hub delivery in parallel, then activation by the provider.',
     stages: [
-      { name: 'Provision', steps: [providerOrder, hub('Sky Broadband Hub')] },
+      { name: 'Provision', steps: [providerOrder, hub('Broadband Hub')] },
       { name: 'Activate', steps: [{ id: 'activation', name: 'Line activated by provider', waitFor: 'VOICE_AND_DATA_ORDER_COMPLETED' }] },
     ],
   },
   {
-    product: 'BB_FIBRE_UNLIMITED_PRO',
+    product: 'BROADBAND_FULL_FIBRE',
     version: 1,
     description: 'Provider order, hub delivery and a fibre install visit in parallel, then data activation.',
     stages: [
@@ -38,7 +38,7 @@ export const SEED_ROUTES = [
         name: 'Provision',
         steps: [
           providerOrder,
-          hub('Sky Broadband Hub Pro'),
+          hub('Broadband Hub Pro'),
           {
             id: 'install',
             name: 'Fibre install visit',
@@ -53,18 +53,18 @@ export const SEED_ROUTES = [
     ],
   },
   {
-    product: 'SKY_TV',
+    product: 'TV',
     version: 1,
-    description: 'Sky Stream box sent to the customer; active once it is delivered.',
+    description: 'TV box sent to the customer; active once it is delivered.',
     stages: [
       {
         name: 'Deliver',
         steps: [
           {
             id: 'box',
-            name: 'Send Sky Stream box',
+            name: 'Send TV box',
             action: 'logistics.dispatch',
-            params: { item: 'Sky Stream box' },
+            params: { item: 'TV box' },
             accepted: true,
             waitFor: 'BOX_DELIVERED',
             undo: { action: 'logistics.recall' },

@@ -43,7 +43,7 @@ const catalogue: Route[] = [
     ],
   },
   {
-    product: 'BB_FIBRE_UNLIMITED_PRO',
+    product: 'BROADBAND_FULL_FIBRE',
     version: 1,
     description: 'test',
     stages: [
@@ -52,7 +52,7 @@ const catalogue: Route[] = [
     ],
   },
   {
-    product: 'SKY_TV',
+    product: 'TV',
     version: 1,
     description: 'test',
     stages: [{ name: 'Deliver', steps: [{ id: 'box', name: 'Send box', action: 'logistics.dispatch', accepted: true, waitFor: 'BOX_DELIVERED', undo: { action: 'logistics.recall' } }] }],
@@ -230,7 +230,7 @@ async function activeSuperfast(accountId: string): Promise<string> {
   return lineId;
 }
 
-async function finishFibrePro(lineId: string): Promise<LineView> {
+async function finishFullFibre(lineId: string): Promise<LineView> {
   await until(lineId, (v) => v.rowStatus === 'AP', 'AP');
   await send(lineId, 'KIT_DELIVERED', 'ENGINEER_VISIT_COMPLETED', 'DATA_ACTIVATED');
   return until(lineId, (v) => v.status === 'ACTIVE', 'active');
@@ -243,10 +243,10 @@ describe('a multi-product order', () => {
     const accountId = newAccount();
     const { view } = await order(accountId, [
       { type: 'ADD', product: 'BROADBAND_SUPERFAST' },
-      { type: 'ADD', product: 'SKY_TV' },
+      { type: 'ADD', product: 'TV' },
       { type: 'ADD', product: 'NETFLIX' },
     ]);
-    expect(view.lines.map((l) => l.product)).toEqual(['BROADBAND_SUPERFAST', 'SKY_TV', 'NETFLIX']);
+    expect(view.lines.map((l) => l.product)).toEqual(['BROADBAND_SUPERFAST', 'TV', 'NETFLIX']);
     const [broadband, tv, netflix] = view.lines.map((l) => l.lineId);
 
     // The provider order and the hub run in parallel; both gates must pass before activation.
@@ -279,7 +279,7 @@ describe('an upgrade before activation', () => {
     const original = `${orderId}-1`;
     await until(original, waitingFor('KIT_DELIVERED'), 'waiting for its hub');
 
-    const upgrade = `${(await order(accountId, [{ type: 'ADD', product: 'BB_FIBRE_UNLIMITED_PRO', replaces: original }], 'REVERT')).orderId}-1`;
+    const upgrade = `${(await order(accountId, [{ type: 'ADD', product: 'BROADBAND_FULL_FIBRE', replaces: original }], 'REVERT')).orderId}-1`;
     const held = await until(upgrade, (v) => v.phase.startsWith('Held'), 'held');
     expect(held.rowStatus).toBe('BEGIN');
 
@@ -293,7 +293,7 @@ describe('an upgrade before activation', () => {
     expect(rowMoves.get(original)).toEqual(['RQ', 'AP', 'PAX', 'CN']);
     expect(cancelled.steps).toMatchObject({ 'provider-order': 'undone', hub: 'undone', activation: 'dropped' });
 
-    await finishFibrePro(upgrade);
+    await finishFullFibre(upgrade);
     expect(submissions.get(upgrade)?.migrateFrom).toBeUndefined();
     expect(billing.has(original)).toBe(false);
     expect(billing.get(upgrade)).toBe('BILLING');
@@ -305,12 +305,12 @@ describe('an upgrade before activation', () => {
     const original = `${orderId}-1`;
     await until(original, (v) => v.rowStatus === 'AP', 'AP');
 
-    const upgrade = `${(await order(accountId, [{ type: 'ADD', product: 'BB_FIBRE_UNLIMITED_PRO', replaces: original }], 'PROVIDE')).orderId}-1`;
+    const upgrade = `${(await order(accountId, [{ type: 'ADD', product: 'BROADBAND_FULL_FIBRE', replaces: original }], 'PROVIDE')).orderId}-1`;
     await until(original, (v) => v.status === 'MIGRATED', 'migrated');
     expect(rowMoves.get(original)).toEqual(['RQ', 'AP']);
     expect(rowEvents.get(original)?.[0]).toContain('CROSSGRADE');
 
-    await finishFibrePro(upgrade);
+    await finishFullFibre(upgrade);
     expect(submissions.get(upgrade)?.migrateFrom).toBe(`SNS-${original}`);
   });
 
@@ -331,13 +331,13 @@ describe('an upgrade before activation', () => {
     });
     const original = `${orderId}-1`;
     await until(original, (v) => v.steps['provider-order'] === 'running', 'submitting to the provider');
-    const upgrade = `${(await order(accountId, [{ type: 'ADD', product: 'BB_FIBRE_UNLIMITED_PRO', replaces: original }], 'REVERT')).orderId}-1`;
+    const upgrade = `${(await order(accountId, [{ type: 'ADD', product: 'BROADBAND_FULL_FIBRE', replaces: original }], 'REVERT')).orderId}-1`;
 
     // The submission finishes first, so the line knows there is a provider order to cease.
     await until(original, waitingFor('CANCEL_ORDER_COMPLETED'), 'waiting for the provider to confirm the cease');
     expect(submitFailures.get(original)).toBe(0);
     await send(original, 'CANCEL_ORDER_COMPLETED');
-    await finishFibrePro(upgrade);
+    await finishFullFibre(upgrade);
   });
 });
 
@@ -346,7 +346,7 @@ describe('the race between activation and an upgrade', () => {
     const accountId = newAccount();
     const original = await activeSuperfast(accountId);
 
-    const upgrade = `${(await order(accountId, [{ type: 'ADD', product: 'BB_FIBRE_UNLIMITED_PRO', replaces: original }], 'REVERT')).orderId}-1`;
+    const upgrade = `${(await order(accountId, [{ type: 'ADD', product: 'BROADBAND_FULL_FIBRE', replaces: original }], 'REVERT')).orderId}-1`;
     await until(upgrade, (v) => v.rowStatus === 'AP', 'AP');
     expect(submissions.get(upgrade)?.migrateFrom).toBe(`SNS-${original}`);
     expect((await line(original))!.status).toBe('ACTIVE');
@@ -354,7 +354,7 @@ describe('the race between activation and an upgrade', () => {
 
     // Once the upgrade is live, the portfolio starts a cease for the original: billing stops and
     // nothing is undone, because the service migrated.
-    await finishFibrePro(upgrade);
+    await finishFullFibre(upgrade);
     const ceased = await untilCease(original, (v) => v.status === 'CEASED', 'ceased');
     expect(ceased.replacedBy).toBe(upgrade);
     expect(billing.get(original)).toBe('STOPPED');
@@ -367,7 +367,7 @@ describe('the race between activation and an upgrade', () => {
     const { orderId } = await order(accountId, [{ type: 'ADD', product: 'BROADBAND_SUPERFAST' }]);
     const original = `${orderId}-1`;
     await until(original, waitingFor('KIT_DELIVERED'), 'waiting for its hub');
-    await order(accountId, [{ type: 'ADD', product: 'BB_FIBRE_UNLIMITED_PRO', replaces: original }], 'REVERT');
+    await order(accountId, [{ type: 'ADD', product: 'BROADBAND_FULL_FIBRE', replaces: original }], 'REVERT');
     await until(original, (v) => v.rowStatus === 'PAX', 'PAX');
 
     await send(original, 'VOICE_AND_DATA_ORDER_COMPLETED');
@@ -430,9 +430,9 @@ describe('the portfolio refuses orders that conflict with what the customer hold
     const accountId = newAccount();
     const { orderId } = await order(accountId, [{ type: 'ADD', product: 'BROADBAND_SUPERFAST' }]);
     const original = `${orderId}-1`;
-    expect(await refusal(order(accountId, [{ type: 'ADD', product: 'BB_FIBRE_UNLIMITED_PRO' }]))).toContain('raise an upgrade on it instead');
-    await order(accountId, [{ type: 'ADD', product: 'BB_FIBRE_UNLIMITED_PRO', replaces: original }], 'PROVIDE');
-    expect(await refusal(order(accountId, [{ type: 'ADD', product: 'BB_FIBRE_UNLIMITED_PRO', replaces: original }], 'REVERT'))).toContain('already being replaced');
+    expect(await refusal(order(accountId, [{ type: 'ADD', product: 'BROADBAND_FULL_FIBRE' }]))).toContain('raise an upgrade on it instead');
+    await order(accountId, [{ type: 'ADD', product: 'BROADBAND_FULL_FIBRE', replaces: original }], 'PROVIDE');
+    expect(await refusal(order(accountId, [{ type: 'ADD', product: 'BROADBAND_FULL_FIBRE', replaces: original }], 'REVERT'))).toContain('already being replaced');
     expect(await refusal(order(accountId, [{ type: 'CEASE', lineId: `${newOrder()}-1` }]))).toContain('no line');
   });
 });

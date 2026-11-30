@@ -6,9 +6,9 @@ Fulfilment runs at the level of the customer's product portfolio: every order ch
 
 ## The use case
 
-A customer orders broadband, Sky TV and Netflix in one order. Each product becomes a product line with its own route from the product catalogue: broadband sends a provider order and a hub in parallel, then waits for activation; TV waits for its box to be delivered; Netflix waits for the partner to acknowledge the account. These gates are external events that can take days.
+A customer orders broadband, TV and Netflix in one order. Each product becomes a product line with its own route from the product catalogue: broadband sends a provider order and a hub in parallel, then waits for activation; TV waits for its box to be delivered; Netflix waits for the partner to acknowledge the account. These gates are external events that can take days.
 
-Before the broadband line activates, the customer upgrades to Fibre Unlimited Pro (the Broadband PreActive Upgrade scenario). Depending on the bundle behaviour, fulfilment either:
+Before the broadband line activates, the customer upgrades to Full Fibre (the Broadband PreActive Upgrade scenario). Depending on the bundle behaviour, fulfilment either:
 
 - **REVERT:** undoes the old line's completed steps (cease at the provider by order reference, recall the hub): old row AP -> PAX -> CN. Then the upgrade is provisioned.
 - **PROVIDE:** sends one combined migrate order. The old row gets a CROSSGRADE cease and stays AP.

@@ -8,12 +8,12 @@
 //   BEGIN/RQ -> CN           (cancelled before the provider accepted anything)
 export type RowStatus = 'BEGIN' | 'RQ' | 'AP' | 'PAX' | 'CN' | 'AC' | 'CE';
 
-export type ProductCode = 'BROADBAND_SUPERFAST' | 'BB_FIBRE_UNLIMITED_PRO' | 'SKY_TV' | 'NETFLIX';
+export type ProductCode = 'BROADBAND_SUPERFAST' | 'BROADBAND_FULL_FIBRE' | 'TV' | 'NETFLIX';
 
 export const PRODUCTS: Record<ProductCode, { name: string; broadband: boolean }> = {
   BROADBAND_SUPERFAST: { name: 'Broadband Superfast', broadband: true },
-  BB_FIBRE_UNLIMITED_PRO: { name: 'Broadband Fibre Unlimited Pro', broadband: true },
-  SKY_TV: { name: 'Sky TV', broadband: false },
+  BROADBAND_FULL_FIBRE: { name: 'Broadband Full Fibre', broadband: true },
+  TV: { name: 'TV', broadband: false },
   NETFLIX: { name: 'Netflix', broadband: false },
 };
 

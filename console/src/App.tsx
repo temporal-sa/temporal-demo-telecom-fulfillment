@@ -10,7 +10,7 @@ const REFRESH_MS = 1_500;
 
 type Location = { view: 'customers'; account?: string; line?: string } | { view: 'routes'; product: ProductCode };
 
-// #/customers/ACC-123456/lines/ORD-ABC123-1, or #/routes/SKY_TV
+// #/customers/ACC-123456/lines/ORD-ABC123-1, or #/routes/TV
 function readHash(): Location {
   const routes = location.hash.match(/^#\/routes(?:\/([A-Z_]+))?$/);
   if (routes) {

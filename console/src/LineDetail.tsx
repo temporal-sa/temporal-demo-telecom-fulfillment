@@ -385,7 +385,7 @@ function CustomerChange({ line, onChanged, onSelectLine }: { line: Detail; onCha
   const [refusal, setRefusal] = useState<string | null>(null);
   const upgradeTo: ProductCode | undefined = PRODUCTS[line.product].broadband
     ? line.product === 'BROADBAND_SUPERFAST'
-      ? 'BB_FIBRE_UNLIMITED_PRO'
+      ? 'BROADBAND_FULL_FIBRE'
       : 'BROADBAND_SUPERFAST'
     : undefined;
   const active = line.status === 'ACTIVE';
