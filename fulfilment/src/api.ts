@@ -8,7 +8,6 @@
 // catalogue and simulated systems. Every Workflow ID, List query, Signal, Update and downstream call
 // carries the sandbox key, so one browser can't see or change another's work.
 import { createHash, randomBytes } from 'node:crypto';
-import fastifyStatic from '@fastify/static';
 import {
   Client,
   Connection,
@@ -45,7 +44,6 @@ const taskQueue = requiredEnv('TEMPORAL_TASK_QUEUE');
 const downstreamUrl = requiredEnv('DOWNSTREAM_URL');
 const temporalUiUrl = requiredEnv('TEMPORAL_UI_URL');
 const temporalUiNamespace = requiredEnv('TEMPORAL_UI_NAMESPACE');
-const consoleDir = process.env.CONSOLE_DIR;
 const { connectionOptions, namespace } = temporalConfig();
 
 const connection = await Connection.connect(connectionOptions);
@@ -255,7 +253,7 @@ app.decorateRequest('sandbox', '');
 
 // Every console request belongs to the browser's sandbox; a browser without one gets one here.
 app.addHook('onRequest', async (request, reply) => {
-  if (request.url.startsWith('/api/')) request.sandbox = sandboxOf(request, reply);
+  if (request.url.startsWith('/api/') && request.url !== '/api/health') request.sandbox = sandboxOf(request, reply);
 });
 
 app.addHook('onResponse', async (request, reply) => {
@@ -412,13 +410,17 @@ app.post('/api/reset', async (request) => {
   return { deleted: executions.length };
 });
 
-if (consoleDir) {
-  await app.register(fastifyStatic, { root: consoleDir });
-  app.setNotFoundHandler((request, reply) => {
-    if (request.url.startsWith('/api/')) return reply.code(404).send({ error: 'not found' });
-    return reply.sendFile('index.html');
-  });
-}
+// The smoke check: the API reaches Temporal and the simulated systems. It reads nothing from a
+// sandbox and changes nothing.
+app.get('/api/health', async () => {
+  await Promise.all([
+    connection.withDeadline(Date.now() + 3_000, () => connection.workflowService.getSystemInfo({})),
+    fetch(`${downstreamUrl}/health`, { signal: AbortSignal.timeout(3_000) }).then((response) => {
+      if (!response.ok) throw new Error(`downstream systems: HTTP ${response.status}`);
+    }),
+  ]);
+  return { ok: true };
+});
 
 const port = Number(process.env.PORT ?? 8080);
 await app.listen({ host: '0.0.0.0', port });

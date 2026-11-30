@@ -139,7 +139,11 @@ declare module 'fastify' {
 const app = Fastify({ logger: { level: 'warn' } });
 app.decorateRequest('sandbox', null as unknown as Sandbox);
 
+// The smoke check's probe: no sandbox, no state.
+app.get('/health', async () => ({ ok: true }));
+
 app.addHook('onRequest', async (request, reply) => {
+  if (request.url === '/health') return;
   const key = request.headers[SANDBOX_HEADER];
   if (typeof key !== 'string' || !SANDBOX_KEY.test(key)) {
     return reply.code(400).send({ error: `every call needs a ${SANDBOX_HEADER} header naming its sandbox` });

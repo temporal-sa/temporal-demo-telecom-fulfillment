@@ -12,7 +12,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fastify/static": "10.1.12",
     "@temporalio/activity": "1.26.0",
     "@temporalio/client": "1.26.0",
     "@temporalio/common": "1.26.0",
