@@ -164,7 +164,6 @@ export interface ConsoleData {
   line: LineDetail | null;
   routes: Route[];
   downstream: DownstreamState | null;
-  temporalUiUrl: string;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

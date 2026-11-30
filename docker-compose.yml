@@ -44,6 +44,7 @@ services:
     environment:
       <<: *temporal-env
       TEMPORAL_UI_URL: http://localhost:8233
+      TEMPORAL_UI_NAMESPACE: default
       PORT: "8080"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/console').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]

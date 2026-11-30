@@ -44,6 +44,7 @@ import type { portfolio } from './workflows.js';
 const taskQueue = requiredEnv('TEMPORAL_TASK_QUEUE');
 const downstreamUrl = requiredEnv('DOWNSTREAM_URL');
 const temporalUiUrl = requiredEnv('TEMPORAL_UI_URL');
+const temporalUiNamespace = requiredEnv('TEMPORAL_UI_NAMESPACE');
 const consoleDir = process.env.CONSOLE_DIR;
 const { connectionOptions, namespace } = temporalConfig();
 
@@ -90,8 +91,8 @@ function sandboxOf(request: FastifyRequest, reply: FastifyReply): string {
 const inSandbox = (session: string) => `TaskQueue="${taskQueue}" AND Sandbox="${session}"`;
 const portfoliosQuery = (session: string) => `WorkflowType="portfolio" AND ExecutionStatus="Running" AND ${inSandbox(session)}`;
 
-function executionUrl({ workflowId }: { workflowId: string }): string {
-  return `${temporalUiUrl}/namespaces/${encodeURIComponent(namespace)}/workflows/${encodeURIComponent(workflowId)}`;
+function executionUrl({ workflowId, runId }: { workflowId: string; runId: string }): string {
+  return `${temporalUiUrl}/namespaces/${encodeURIComponent(temporalUiNamespace)}/workflows/${encodeURIComponent(workflowId)}/${encodeURIComponent(runId)}`;
 }
 
 async function list<T>(query: string, read: (memo: Record<string, unknown> | undefined) => T | undefined): Promise<T[]> {
@@ -293,7 +294,6 @@ app.get<{ Querystring: { account?: string; line?: string } }>('/api/console', as
       : null,
     routes,
     downstream: systems ?? null,
-    temporalUiUrl,
   };
 });
 
