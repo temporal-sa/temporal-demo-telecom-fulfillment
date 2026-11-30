@@ -10,22 +10,28 @@ A customer's portfolio takes every order, and each product line runs a route fro
 
 The full story is in [docs/story.md](docs/story.md).
 
-## Before you start
+## Open the demo
 
-This demo runs only on your laptop; there is no hosted copy.
+Open the demo from its entry in the demo catalog. The hosted console is public: anyone with the link can use it without signing in.
 
-1. Run `make up` at least once before the session so the images are built (the first build takes a few minutes).
-2. Open the console at http://localhost:8080 and the Temporal UI at http://localhost:8233 in two tabs.
-3. Have a terminal open in the repo for `make crash-worker` and `make start-worker`.
-4. If the console has customers from a rehearsal, open **Downstream systems** and click **Reset sandbox**. This also puts every route back to v1.
+- **Your browser has a sandbox of its own.** A cookie gives each browser its own customers, product routes and simulated downstream systems. Nobody else sees your customers, and nobody else's Failing switch, route version or **Reset sandbox** reaches yours. A second browser, or a private window, starts with an empty sandbox. Each customer's Workflows close by themselves 24 hours after its first order.
+- **The Temporal UI.** The console's **Open … in Temporal UI** links open the demo's public, read-only Temporal UI. It shows every visitor's Workflows in the demo's namespace; yours carry your sandbox key in their IDs (`portfolio-<key>-ACC-…`, `line-<key>-ORD-…`).
+- **Beat 7 needs a crashable environment.** Stopping the Worker is done from the catalog: create a crashable environment from the demo's catalog entry (it needs sign-in), and use its **Crash workers** and **Scale down workers** controls. It's your own copy of the demo, on its own Temporal dev server, so you can run the whole walkthrough there.
+
+1. Open the console, and open **Downstream systems** in the header.
+2. If your sandbox has customers from a rehearsal, click **Reset sandbox**. This also puts every route back to v1.
 
 A healthy start: the console says "Live · updated" with the current time, **Downstream systems** shows "All healthy", and there are no customers.
+
+![The Downstream systems drawer of a fresh sandbox: every system Healthy, no records, and the Reset the sandbox card](docs/screenshots/sandbox-drawer.png)
 
 ## The walkthrough
 
 ### 1. One order, three products
 
 Click **New order**, keep Broadband Superfast, TV and Netflix, and click **Place order (3 products)**. The console opens the customer with the broadband line selected. All three lines reach AP within a second or two, each waiting at a different gate.
+
+![A new customer with three product lines, each at AP and waiting at its own gate, and the broadband line's detail below](docs/screenshots/order.png)
 
 Point at the route on the broadband line: the provider order and the hub ran in parallel in stage 1; activation is stage 2. The line is "Waiting for KIT_DELIVERED".
 
@@ -82,11 +88,15 @@ Open **Downstream systems** and set **Billing** to **Failing**. Take a line to a
 
 Say: "The line is activated and Portfolio says AC, but the customer isn't billed until billing confirms. Nothing gives up halfway and leaves the systems disagreeing."
 
-Proof: `make logs` shows `level=WARN msg="activity attempt failed; Temporal will retry it"` with the 503. Set Portfolio to Failing during a cancellation for the same effect on the row moves. Use **Slow** to show calls taking three seconds.
+Proof: in the Temporal UI, the line's Workflow has a pending `startBilling` Activity with its attempt count and the 503 as its last failure. (Run locally, `make logs` also shows `level=WARN msg="activity attempt failed; Temporal will retry it"` with the 503.) Set Portfolio to Failing during a cancellation for the same effect on the row moves. Use **Slow** to show calls taking three seconds.
 
 ### 7. The Worker crashes
 
-With lines waiting, run `make crash-worker`. The console still shows every customer and line: it reads the memos through the Temporal service, not the Worker. Send a gate event; it's accepted, because Temporal stores the Signal. The History list keeps what the console last saw; a line you hadn't opened says its history needs a running Worker, because it comes from a Query. Run `make start-worker`: within about ten seconds (the Worker bundles its Workflow code on start) the line acts on the event and its history catches up.
+Do this beat in a crashable environment (see [Open the demo](#open-the-demo)). Its **Scale down workers** and **Crash workers** controls stand in for `make crash-worker` and `make start-worker`, which do the same on a laptop.
+
+With lines waiting, click **Scale down workers**. The console still shows every customer and line: it reads the memos through the Temporal service, not the Worker. Send a gate event; it's accepted, because Temporal stores the Signal. The History list keeps what the console last saw; a line you hadn't opened says its history needs a running Worker, because it comes from a Query. Scale the workers back up: within about ten seconds of the Worker starting (it bundles its Workflow code on start) the line acts on the event and its history catches up.
+
+**Crash workers** kills the Worker mid-flight instead, and a replacement starts at once: lines carry on from where they were.
 
 Proof: in the Temporal UI, the Event History has no repeated Activities.
 
@@ -96,7 +106,7 @@ Proof: in the Temporal UI, the Event History has no repeated Activities.
 
 **When to use it:** beat 1, 2 or 4, or when someone asks what level the Workflows are at.
 
-**Where it is:** [`fulfilment/src/workflows.ts:132`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L132) (validator) and [`fulfilment/src/workflows.ts:202`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L202) (handler); the start is in `fulfilment/src/api.ts` (`executeUpdateWithStart`).
+**Where it is:** [`fulfilment/src/workflows.ts:140`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L140) (validator) and [`fulfilment/src/workflows.ts:210`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L210) (handler); the start is in `fulfilment/src/api.ts` (`executeUpdateWithStart`).
 
 ```ts
 setHandler(placeOrderUpdate, (request): PortfolioView => {
@@ -110,19 +120,19 @@ setHandler(placeOrderUpdate, (request): PortfolioView => {
 
 - Update-With-Start starts the portfolio if the customer is new and delivers the order either way, in one call. The order ID is the Update ID, so a retried request is the same order.
 - The validator runs before the Update is written to history. A refused order leaves no trace, and the console shows the reason.
-- The portfolio starts each line as a Child Workflow with `parentClosePolicy: 'ABANDON'` ([`fulfilment/src/workflows.ts:294`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L294)), so a line keeps running when the portfolio [continues as new](https://docs.temporal.io/develop/typescript/continue-as-new) ([`fulfilment/src/workflows.ts:345`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L345)).
+- The portfolio starts each line as a Child Workflow with `parentClosePolicy: 'ABANDON'` ([`fulfilment/src/workflows.ts:302`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L302)), so a line keeps running when the portfolio [continues as new](https://docs.temporal.io/develop/typescript/continue-as-new) ([`fulfilment/src/workflows.ts:357`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L357)).
 - Docs: [Message passing in TypeScript](https://docs.temporal.io/develop/typescript/message-passing), [Entity Workflows](https://docs.temporal.io/evaluate/use-cases-design-patterns#entity-workflows).
 
 ### Bounded Workflows: a line ends at AC, a cease is its own Workflow
 
 **When to use it:** beat 3 or 4, or when someone asks how long Workflows run, or how they'd roll out new code.
 
-**Where it is:** [`fulfilment/src/workflows.ts:644`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L644) (the line activates and completes), [`fulfilment/src/workflows.ts:605`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L605) (the undo plan it hands over), [`fulfilment/src/workflows.ts:189`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L189) (the portfolio starts a cease), [`fulfilment/src/workflows.ts:691`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L691) (`ceaseLine`)
+**Where it is:** [`fulfilment/src/workflows.ts:656`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L656) (the line activates and completes), [`fulfilment/src/workflows.ts:617`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L617) (the undo plan it hands over), [`fulfilment/src/workflows.ts:197`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L197) (the portfolio starts a cease), [`fulfilment/src/workflows.ts:703`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L703) (`ceaseLine`)
 
 ```ts
 if (activated) {
   await setRow('AC', 'ACTIVATED');
-  await fulfilment.startBilling({ lineId, accountId, product });
+  await fulfilment.startBilling(session, { lineId, accountId, product });
   view.undo = undoPlan();          // what a cease would have to reverse
   await publish('Active and billing');
 }                                 // ...and the Workflow completes
@@ -134,10 +144,10 @@ if (activated) {
 
 **When to use it:** beat 1 or 5.
 
-**Where it is:** [`fulfilment/src/workflows.ts:626`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L626) (load), [`fulfilment/src/workflows.ts:542`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L542) (stages), [`fulfilment/src/workflows.ts:516`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L516) (a step)
+**Where it is:** [`fulfilment/src/workflows.ts:638`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L638) (load), [`fulfilment/src/workflows.ts:554`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L554) (stages), [`fulfilment/src/workflows.ts:528`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L528) (a step)
 
 ```ts
-route = await fulfilment.loadRoute(product);
+route = await fulfilment.loadRoute(session, product);
 // ...
 for (const stage of route!.stages) {
   await Promise.all(stage.steps.map(runStep));
@@ -145,13 +155,13 @@ for (const stage of route!.stages) {
 }
 ```
 
-**What you need to understand:** the route is an Activity result, so it's recorded in the line's Event History. On replay the line gets the same route back, which is what pins it to its version. Each step's action is an Activity; its gate is a `condition` on Signals received ([`fulfilment/src/workflows.ts:531`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L531)). A route can only use actions the code knows (`routeProblems` in `fulfilment/src/domain.ts`, checked before publishing and again when loading).
+**What you need to understand:** the route is an Activity result, so it's recorded in the line's Event History. On replay the line gets the same route back, which is what pins it to its version. Each step's action is an Activity; its gate is a `condition` on Signals received ([`fulfilment/src/workflows.ts:543`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L543)). A route can only use actions the code knows (`routeProblems` in `fulfilment/src/domain.ts`, checked before publishing and again when loading).
 
 ### Move a running line to a new route version
 
 **When to use it:** beat 5.
 
-**Where it is:** [`fulfilment/src/workflows.ts:464`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L464) (the Update) and [`fulfilment/src/workflows.ts:584`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L584) (`adoptRoute`)
+**Where it is:** [`fulfilment/src/workflows.ts:476`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L476) (the Update) and [`fulfilment/src/workflows.ts:596`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L596) (`adoptRoute`)
 
 **What you need to understand:** the Update's validator refuses a line that isn't being provisioned. Its handler loads the version, so a missing one fails the Update. The main loop switches at its next gate: steps both versions share keep their state, new ones run, and removed ones are undone (compensate) or dropped. This is a business-level version of the route, separate from Temporal's [Worker Versioning](https://docs.temporal.io/worker-versioning), which is how the code itself would be rolled out.
 
@@ -159,7 +169,7 @@ for (const stage of route!.stages) {
 
 **When to use it:** beat 3.
 
-**Where it is:** [`fulfilment/src/workflows.ts:435`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L435) (the line) and [`fulfilment/src/workflows.ts:181`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L181) (the portfolio)
+**Where it is:** [`fulfilment/src/workflows.ts:447`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L447) (the line) and [`fulfilment/src/workflows.ts:189`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L189) (the portfolio)
 
 **What you need to understand:** a Workflow handles Signals one at a time. The line decides whether it activated: if the upgrade arrives first, the line cancels or migrates, and a late activation is logged without a transition. Once a line is live, the portfolio decides: when it hears ACTIVE from a line being replaced, it releases the upgrade to crossgrade the live line, and when the upgrade is live it starts the cease. Diagram 4 in [docs/how-it-works.md](docs/how-it-works.md) shows both paths.
 
@@ -167,7 +177,7 @@ for (const stage of route!.stages) {
 
 **When to use it:** beat 6.
 
-**Where it is:** [`fulfilment/src/workflows.ts:59`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L59)
+**Where it is:** [`fulfilment/src/workflows.ts:59`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L59)
 
 ```ts
 const fulfilment = proxyActivities<FulfilmentActivities>({
@@ -176,36 +186,39 @@ const fulfilment = proxyActivities<FulfilmentActivities>({
 });
 ```
 
-**What you need to understand:** every Activity uses this policy: 1s, 2s, 4s, 8s, then every 10s, with no attempt limit, because giving up halfway would leave Portfolio, the provider and billing disagreeing. A 4xx is thrown as non-retryable in `fulfilment/src/activities.ts`. Each downstream call is safe to repeat: each system keys requests by line and step. Billing starts only after the row reaches AC ([`fulfilment/src/workflows.ts:652`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L652)). Docs: [Retry policies](https://docs.temporal.io/encyclopedia/retry-policies).
+**What you need to understand:** every Activity uses this policy: 1s, 2s, 4s, 8s, then every 10s, with no attempt limit, because giving up halfway would leave Portfolio, the provider and billing disagreeing. A 4xx is thrown as non-retryable in `fulfilment/src/activities.ts`. Each downstream call is safe to repeat: each system keys requests by line and step. Billing starts only after the row reaches AC ([`fulfilment/src/workflows.ts:664`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L664)). Docs: [Retry policies](https://docs.temporal.io/encyclopedia/retry-policies).
 
 ### Show state without asking the Worker, and history when it's there
 
 **When to use it:** beat 7, or when someone asks how an app shows live status.
 
-**Where it is:** [`fulfilment/src/workflows.ts:387`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L387) (the memo), [`fulfilment/src/workflows.ts:68`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/workflows.ts#L68) (the history Query), [`fulfilment/src/api.ts:102`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/api.ts#L102) (the API asks for history only when `rev` changes)
+**Where it is:** [`fulfilment/src/workflows.ts:399`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L399) (the memo), [`fulfilment/src/workflows.ts:76`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L76) (the history Query), [`fulfilment/src/api.ts:139`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/api.ts#L139) (the API asks for history only when `rev` changes)
 
-**What you need to understand:** each Workflow writes a small view to its memo as it changes: status, row state, step states, what it waits for, and a `rev` that changes on every write. The API reads lines with List (filtered by the `AccountId` Search Attribute) and the selected line with Describe, including pending Activity retries. The Temporal service answers these without a Worker. The history isn't in the memo, so a memo write doesn't copy the whole history into the Event History again. It comes from the `history` Query, which needs a Worker and costs an Action per call on Temporal Cloud, so the API sends it only when `rev` has moved on. `RowStatus` is a Search Attribute too, so an operator can find lines in the Temporal UI with `RowStatus="PAX"`.
+**What you need to understand:** each Workflow writes a small view to its memo as it changes: status, row state, step states, what it waits for, and a `rev` that changes on every write. The API reads lines with List (filtered by the `AccountId` and `Sandbox` Search Attributes) and the selected line with Describe, including pending Activity retries. The Temporal service answers these without a Worker. The history isn't in the memo, so a memo write doesn't copy the whole history into the Event History again. It comes from the `history` Query, which needs a Worker and costs an Action per call on Temporal Cloud, so the API sends it only when `rev` has moved on. `RowStatus` is a Search Attribute too, so an operator can find lines in the Temporal UI with `RowStatus="PAX"`.
 
 ### Where the demo machinery lives
 
-The simulated systems, their Healthy/Slow/Failing switch and the seed routes are in `downstream/src/`. The Workflows and Activities don't know they're talking to a simulation; in a real system the Activities' URLs point at the real services, and callbacks arrive at an endpoint that sends the same Signal as the console's buttons ([`fulfilment/src/api.ts:283`](https://github.com/temporal-sa/temporal-example-for-sky/blob/49c748683d1b3a51558e68131feb6955d5690588/fulfilment/src/api.ts#L283)): to the line while it's provisioning, or to its cease.
+The simulated systems, their Healthy/Slow/Failing switch and the seed routes are in `downstream/src/`. The Workflows and Activities don't know they're talking to a simulation; in a real system the Activities' URLs point at the real services, and callbacks arrive at an endpoint that sends the same Signal as the console's buttons ([`fulfilment/src/api.ts:343`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/api.ts#L343)): to the line while it's provisioning, or to its cease.
+
+The browser sandboxes are demo machinery too, there so many visitors can share one hosted copy. The API gives each browser a random cookie and derives a sandbox key from it ([`fulfilment/src/api.ts:77`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/api.ts#L77)). The key goes into every Workflow ID ([`fulfilment/src/domain.ts:306`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/domain.ts#L306)), into the `Sandbox` Search Attribute the API lists by, and into a header on every downstream call, so each sandbox has its own simulated systems. A sandbox's portfolios start with a 24-hour [Workflow Execution Timeout](https://docs.temporal.io/encyclopedia/detecting-workflow-failures#workflow-execution-timeout) ([`fulfilment/src/api.ts:320`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/api.ts#L320)), and the lines and ceases they start get what is left of it ([`fulfilment/src/workflows.ts:69`](https://github.com/temporal-sa/temporal-demo-telecom-fulfillment/blob/main/fulfilment/src/workflows.ts#L69)), so an abandoned sandbox closes itself. A real fulfilment system has one portfolio per customer for years and none of this.
 
 ## Reset and tear down
 
-- Between runs: **Downstream systems** -> **Reset sandbox** deletes every portfolio, line and cease execution, resets the routes to v1, and clears the simulated systems. Or run `make reset` for a fresh dev server.
-- After the session: `make down`. Nothing runs on Temporal Cloud.
+- Between runs: **Downstream systems** -> **Reset sandbox** deletes your sandbox's portfolio, line and cease executions, resets its routes to v1, and clears its simulated systems. Other visitors' sandboxes are untouched.
+- After the session: nothing to stop. Your sandbox's Workflows close by themselves 24 hours after each customer's first order; **Reset sandbox** removes them at once. A crashable environment is time-limited and goes away by itself.
 
 ## When something goes wrong
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| "Can't reach the fulfilment API" in the console | The `api` container is down or still starting | `docker compose ps`; `make up` |
-| A line says "Waiting for a Worker to load its route" | The Worker is stopped (perhaps after `make crash-worker`) | `make start-worker` |
+| "Can't reach the fulfilment API" in the console | The API is down or still starting | Hosted: wait a minute and reload. Locally: `docker compose ps`; `make up` |
+| A line says "Waiting for a Worker to load its route" | The Worker is stopped (after **Scale down workers**, or `make crash-worker` locally) | Scale the workers back up; locally `make start-worker` |
+| Your customers are gone | They are more than 24 hours old (their Workflows timed out), or you opened the console in another browser or a private window, which has its own sandbox | Place a new order |
 | A line says Retrying and never moves on | A downstream system is still set to Failing | **Downstream systems** -> set it to Healthy |
 | The portfolio refuses an order | Intended: it conflicts with what the customer holds (a second broadband line, a second upgrade of the same line) | Read the reason; upgrade or cancel the existing line instead |
 | **Move to vN** is refused | The line is no longer being provisioned, or is being cancelled | Only lines still being provisioned can move |
 | A callback returns "nothing is running for …" | The line has finished (active, cancelled or migrated) and no cease is running, so nothing waits for that event | Intended; send events to lines still in progress |
-| A line's History says it needs a running Worker | The Worker is down, and the API hadn't fetched that line's history before | `make start-worker`; the rest of the line view keeps updating meanwhile |
+| A line's History says it needs a running Worker | The Worker is down, and the API hadn't fetched that line's history before | Scale the workers back up (locally `make start-worker`); the rest of the line view keeps updating meanwhile |
 | Lines fail after a code change | Running lines replay against the new Workflow code | **Reset sandbox** after changing Workflow code |
 
 ## Run it locally
@@ -213,11 +226,15 @@ The simulated systems, their Healthy/Slow/Failing switch and the seed routes are
 Prerequisites: Docker, Docker Compose and `make`. Nothing else is installed on the host.
 
 ```sh
-make up       # build and start: dev server, Worker, API + console, simulated systems
-make test     # typecheck and run the Workflow tests against the dev server
-make logs     # follow the Worker and API logs
-make reset    # back to a clean state
-make down     # stop everything
+make up            # build and start: dev server, Worker, API, console, simulated systems
+make test          # typecheck and run the Workflow tests against the dev server
+make logs          # follow the Worker and API logs
+make crash-worker  # kill the Worker (SIGKILL): the local Crash workers / Scale down workers
+make start-worker  # bring it back
+make reset         # a fresh dev server and empty simulated systems
+make down          # stop everything
 ```
 
-The variables are listed in `.env.example`; `docker-compose.yml` sets them all. The dev server is started with the `RowStatus` and `AccountId` Search Attributes registered.
+Open the console at http://localhost:8080 and the Temporal UI at http://localhost:8233. The console's nginx proxies `/api` to the API. Your browser gets a sandbox locally too, so a second browser starts empty; `make reset` clears every sandbox at once.
+
+The variables are listed in `.env.example`; `docker-compose.yml` sets them all. The dev server is started with the `RowStatus`, `AccountId` and `Sandbox` Search Attributes registered. Nothing runs on Temporal Cloud.

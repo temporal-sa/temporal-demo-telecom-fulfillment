@@ -2,6 +2,8 @@
 
 A fulfilment console built on Temporal. Each customer's portfolio takes every order. Each product line follows a route from the product catalogue. A second order (an upgrade before activation, a cancellation of one product) changes the steps of lines still in flight, while downstream systems fail and recover around it.
 
+![The console: a customer with broadband, TV and Netflix lines, each waiting at its own gate](docs/screenshots/order.png)
+
 What's in it:
 
 - A **portfolio** [Workflow](https://docs.temporal.io/workflows) per customer, started and sent orders with [Update-With-Start](https://docs.temporal.io/develop/typescript/message-passing#update-with-start). Its Update validator refuses an order that conflicts with what the customer holds.
@@ -86,14 +88,16 @@ In the PreActive Upgrade scenario, a REVERT undoes the old line (AP -> PAX -> CN
 | Routes and types | `fulfilment/src/domain.ts` | Route shape and its checks, row states, views |
 | Activities | `fulfilment/src/activities.ts` | One per downstream action: catalogue, Portfolio, provider, logistics, engineering, partner, billing |
 | Worker | `fulfilment/src/worker.ts` | Runs both, logging in logfmt |
-| Console API | `fulfilment/src/api.ts` | One view endpoint and one endpoint per action |
-| Console | `console/` | Customers, product lines with their routes drawn live, the Product routes editor, the Downstream systems drawer |
+| Console API | `fulfilment/src/api.ts` | One view endpoint and one endpoint per action, each scoped to the browser's sandbox; `/api/health` for health checks |
+| Console | `console/`, `docker/console.Dockerfile` | Customers, product lines with their routes drawn live, the Product routes editor, the Downstream systems drawer; served by nginx, which proxies `/api` to the API |
 | Simulated systems | `downstream/` | The seven systems, each switchable to slow or failing; the seed routes |
 | Tests | `fulfilment/src/workflows.test.ts` | Ten scenarios against the dev server |
 
 ## Run it
 
-Prerequisites: Docker, Docker Compose and `make`.
+The demo is in the demo catalog: open it there, with nothing to install. Each browser gets a sandbox of its own (its own customers, routes and simulated systems), so many people can use the hosted copy at once.
+
+To run it on a laptop, you need Docker, Docker Compose and `make`.
 
 ```sh
 make up
@@ -114,7 +118,7 @@ Presenting it, and the code behind each step: [RUNBOOK.md](RUNBOOK.md). The use 
 
 ## Notes
 
-- This is a private, customer-specific demo. It runs locally only, and isn't built for the demo catalog (the kit's catalog-ready baseline is waived: no per-user workspaces or hosted ingress).
+- A browser's sandbox is a random cookie. The API turns it into a key that goes into every Workflow ID, the `Sandbox` Search Attribute the console lists by, and every call to the simulated systems. Each customer's Workflows close 24 hours after its first order (a Workflow Execution Timeout), so abandoned sandboxes don't pile up; this is demo machinery, not part of the fulfilment design.
 - External events are buttons in the console rather than timers, so a presenter controls when each gate passes. Gate SLAs and timeouts are left out.
 - Routes choose among actions fulfilment already has (an Activity each). Adding a new kind of action is a code change; changing which actions a product takes, in what order and with which gates, is not.
 - The scenario document doesn't say what happens to the old row after a PROVIDE migration, or name a state for a line ceased after activation. The demo leaves the row AP with a logged CROSSGRADE cease, and uses CE for a ceased active line.
