@@ -2,6 +2,10 @@
 // field engineering, a partner (Netflix) and billing. They stand in for real services so
 // fulfilment makes real HTTP calls, and each can be switched to slow or failing from the console's
 // Downstream systems drawer. State is in memory and resets on restart.
+//
+// Each browser has a sandbox of its own, named by the x-fulfilment-sandbox header on every call
+// (the fulfilment API and Activities set it). A sandbox has its own systems: its own health switches,
+// route catalogue and records, so one browser's outage or route change never reaches another's.
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { SEED_ROUTES } from './routes.js';
 
@@ -74,43 +78,93 @@ const ALLOWED: Record<RowStatus, RowStatus[]> = {
 const SLOW_MS = 3_000;
 const now = () => new Date().toISOString();
 
-const modes = Object.fromEntries(SYSTEMS.map((s) => [s, 'healthy'])) as Record<System, Mode>;
-let routes: Route[] = [];
-const rows = new Map<string, PortfolioRow>();
-const providerOrders = new Map<string, ProviderOrder>();
-const consignments = new Map<string, Job>();
-const visits = new Map<string, Job>();
-const partnerAccounts = new Map<string, Job>();
-const subscriptions = new Map<string, Subscription>();
-let nextRef = 1000;
+// --- Sandboxes -----------------------------------------------------------------------------------
 
-function reset(): void {
-  for (const system of SYSTEMS) modes[system] = 'healthy';
-  routes = SEED_ROUTES.map((route) => ({ ...route, publishedAt: now() }));
-  for (const map of [rows, providerOrders, consignments, visits, partnerAccounts, subscriptions]) map.clear();
-  nextRef = 1000;
+const SANDBOX_HEADER = 'x-fulfilment-sandbox';
+const SANDBOX_KEY = /^[0-9a-f]{16}$/;
+// A sandbox's Workflows close 24 hours after it starts, so one idle this long has nothing left that
+// calls it. The cap bounds memory if many browsers come and go within that time.
+const SANDBOX_IDLE_MS = 25 * 60 * 60 * 1000;
+const SANDBOX_LIMIT = 1_000;
+
+interface Sandbox {
+  lastUsed: number;
+  modes: Record<System, Mode>;
+  routes: Route[];
+  rows: Map<string, PortfolioRow>;
+  providerOrders: Map<string, ProviderOrder>;
+  consignments: Map<string, Job>;
+  visits: Map<string, Job>;
+  partnerAccounts: Map<string, Job>;
+  subscriptions: Map<string, Subscription>;
+  nextRef: number;
 }
-reset();
+
+function freshSandbox(): Sandbox {
+  return {
+    lastUsed: Date.now(),
+    modes: Object.fromEntries(SYSTEMS.map((s) => [s, 'healthy'])) as Record<System, Mode>,
+    routes: SEED_ROUTES.map((route) => ({ ...route, publishedAt: now() })),
+    rows: new Map(),
+    providerOrders: new Map(),
+    consignments: new Map(),
+    visits: new Map(),
+    partnerAccounts: new Map(),
+    subscriptions: new Map(),
+    nextRef: 1000,
+  };
+}
+
+// Least recently used first: a Map keeps insertion order, and every use re-inserts the sandbox.
+const sandboxes = new Map<string, Sandbox>();
+
+function sandboxFor(key: string): Sandbox {
+  const sandbox = sandboxes.get(key) ?? freshSandbox();
+  sandbox.lastUsed = Date.now();
+  sandboxes.delete(key);
+  sandboxes.set(key, sandbox);
+  for (const [oldest, { lastUsed }] of sandboxes) {
+    if (sandboxes.size <= SANDBOX_LIMIT && Date.now() - lastUsed < SANDBOX_IDLE_MS) break;
+    sandboxes.delete(oldest);
+  }
+  return sandbox;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    sandbox: Sandbox;
+  }
+}
 
 const app = Fastify({ logger: { level: 'warn' } });
+app.decorateRequest('sandbox', null as unknown as Sandbox);
 
-// Applies the system's simulated health before its handler runs.
+app.addHook('onRequest', async (request, reply) => {
+  const key = request.headers[SANDBOX_HEADER];
+  if (typeof key !== 'string' || !SANDBOX_KEY.test(key)) {
+    return reply.code(400).send({ error: `every call needs a ${SANDBOX_HEADER} header naming its sandbox` });
+  }
+  request.sandbox = sandboxFor(key);
+});
+
+// Applies the system's simulated health in the caller's sandbox before its handler runs.
 function simulated(system: System) {
-  return async (_request: FastifyRequest, reply: FastifyReply) => {
-    if (modes[system] === 'failing') {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const mode = request.sandbox.modes[system];
+    if (mode === 'failing') {
       return reply.code(503).send({ error: `${system} is unavailable (simulated outage)` });
     }
-    if (modes[system] === 'slow') {
+    if (mode === 'slow') {
       await new Promise((resolve) => setTimeout(resolve, SLOW_MS));
     }
   };
 }
 
 // A job keyed by line and step, so a retried request gets the reference already issued.
-function createJob(jobs: Map<string, Job>, prefix: string, key: string, lineId: string, what: string, state: string): Job {
+function createJob(sandbox: Sandbox, jobs: Map<string, Job>, prefix: string, key: string, lineId: string, what: string, state: string): Job {
   const existing = [...jobs.values()].find((job) => job.key === key);
   if (existing) return existing;
-  const job = { ref: `${prefix}-${nextRef++}`, key, lineId, what, state };
+  const job = { ref: `${prefix}-${sandbox.nextRef++}`, key, lineId, what, state };
   jobs.set(job.ref, job);
   return job;
 }
@@ -127,11 +181,11 @@ function updateJob(jobs: Map<string, Job>, ref: string, state: string, reply: Fa
 app.register(async (catalogue) => {
   catalogue.addHook('onRequest', simulated('catalogue'));
 
-  catalogue.get('/catalogue/routes', async () => ({ routes }));
+  catalogue.get('/catalogue/routes', async (request) => ({ routes: request.sandbox.routes }));
 
   catalogue.get<{ Params: { product: string; version: string } }>('/catalogue/routes/:product/:version', async (request, reply) => {
     const { product, version } = request.params;
-    const versions = routes.filter((r) => r.product === product);
+    const versions = request.sandbox.routes.filter((r) => r.product === product);
     const route = version === 'current' ? versions.at(-1) : versions.find((r) => r.version === Number(version));
     if (!route) return reply.code(404).send({ error: `no route for ${product} version ${version}` });
     return route;
@@ -142,6 +196,7 @@ app.register(async (catalogue) => {
     '/catalogue/routes/:product',
     async (request, reply) => {
       const { product } = request.params;
+      const { routes } = request.sandbox;
       const versions = routes.filter((r) => r.product === product);
       if (versions.length === 0) return reply.code(404).send({ error: `unknown product ${product}` });
       const route = { product, version: versions.at(-1)!.version + 1, description: request.body.description, stages: request.body.stages, publishedAt: now() };
@@ -160,6 +215,7 @@ app.register(async (portfolio) => {
     '/portfolio/registerPortfolioChanges',
     async (request) => {
       const { accountId, orderId, lines } = request.body;
+      const { rows } = request.sandbox;
       // Idempotent: a retried registration keeps the existing rows.
       for (const line of lines) {
         if (!rows.has(line.lineId)) {
@@ -173,7 +229,7 @@ app.register(async (portfolio) => {
   portfolio.post<{ Params: { lineId: string }; Body: { status: RowStatus; reason: string } }>(
     '/portfolio/rows/:lineId/status',
     async (request, reply) => {
-      const row = rows.get(request.params.lineId);
+      const row = request.sandbox.rows.get(request.params.lineId);
       if (!row) return reply.code(404).send({ error: `no portfolio row for ${request.params.lineId}` });
       const { status, reason } = request.body;
       if (row.status === status) return { status }; // a retry of a move that already happened
@@ -187,7 +243,7 @@ app.register(async (portfolio) => {
   );
 
   portfolio.post<{ Params: { lineId: string }; Body: { note: string } }>('/portfolio/rows/:lineId/events', async (request, reply) => {
-    const row = rows.get(request.params.lineId);
+    const row = request.sandbox.rows.get(request.params.lineId);
     if (!row) return reply.code(404).send({ error: `no portfolio row for ${request.params.lineId}` });
     if (row.history.at(-1)?.text !== request.body.note) row.history.push({ at: now(), text: request.body.note });
     return { status: row.status };
@@ -203,21 +259,22 @@ app.register(async (provider) => {
     '/provider/orders',
     async (request, reply) => {
       const { lineId, accountId, type, migrateFrom } = request.body;
-      const existing = [...providerOrders.values()].find((o) => o.lineId === lineId);
+      const sandbox = request.sandbox;
+      const existing = [...sandbox.providerOrders.values()].find((o) => o.lineId === lineId);
       if (existing) return { providerOrderRef: existing.providerOrderRef };
       if (migrateFrom) {
-        const from = providerOrders.get(migrateFrom);
+        const from = sandbox.providerOrders.get(migrateFrom);
         if (!from) return reply.code(404).send({ error: `no provider order ${migrateFrom} to migrate from` });
         from.state = 'MIGRATED';
       }
-      const providerOrderRef = `SNS-${nextRef++}`;
-      providerOrders.set(providerOrderRef, { providerOrderRef, lineId, accountId, type, migrateFrom, state: 'OPEN' });
+      const providerOrderRef = `SNS-${sandbox.nextRef++}`;
+      sandbox.providerOrders.set(providerOrderRef, { providerOrderRef, lineId, accountId, type, migrateFrom, state: 'OPEN' });
       return { providerOrderRef };
     },
   );
 
   provider.post<{ Params: { ref: string } }>('/provider/orders/:ref/cease', async (request, reply) => {
-    const order = providerOrders.get(request.params.ref);
+    const order = request.sandbox.providerOrders.get(request.params.ref);
     if (!order) return reply.code(404).send({ error: `no provider order ${request.params.ref}` });
     order.state = 'CEASE_REQUESTED';
     return { state: order.state };
@@ -230,10 +287,11 @@ app.register(async (logistics) => {
   logistics.addHook('onRequest', simulated('logistics'));
   logistics.post<{ Body: { lineId: string; stepId: string; item: string } }>('/logistics/consignments', async (request) => {
     const { lineId, stepId, item } = request.body;
-    return { consignmentRef: createJob(consignments, 'CON', `${lineId}/${stepId}`, lineId, item, 'DISPATCHED').ref };
+    const sandbox = request.sandbox;
+    return { consignmentRef: createJob(sandbox, sandbox.consignments, 'CON', `${lineId}/${stepId}`, lineId, item, 'DISPATCHED').ref };
   });
   logistics.post<{ Params: { ref: string } }>('/logistics/consignments/:ref/recall', async (request, reply) =>
-    updateJob(consignments, request.params.ref, 'RECALL_BOOKED', reply),
+    updateJob(request.sandbox.consignments, request.params.ref, 'RECALL_BOOKED', reply),
   );
 });
 
@@ -241,10 +299,11 @@ app.register(async (engineering) => {
   engineering.addHook('onRequest', simulated('engineering'));
   engineering.post<{ Body: { lineId: string; stepId: string; job: string } }>('/engineering/visits', async (request) => {
     const { lineId, stepId, job } = request.body;
-    return { visitRef: createJob(visits, 'VIS', `${lineId}/${stepId}`, lineId, job, 'BOOKED').ref };
+    const sandbox = request.sandbox;
+    return { visitRef: createJob(sandbox, sandbox.visits, 'VIS', `${lineId}/${stepId}`, lineId, job, 'BOOKED').ref };
   });
   engineering.post<{ Params: { ref: string } }>('/engineering/visits/:ref/cancel', async (request, reply) =>
-    updateJob(visits, request.params.ref, 'CANCELLED', reply),
+    updateJob(request.sandbox.visits, request.params.ref, 'CANCELLED', reply),
   );
 });
 
@@ -252,10 +311,11 @@ app.register(async (partner) => {
   partner.addHook('onRequest', simulated('partner'));
   partner.post<{ Body: { lineId: string; partner: string } }>('/partner/accounts', async (request) => {
     const { lineId, partner: name } = request.body;
-    return { partnerRef: createJob(partnerAccounts, 'NFX', lineId, lineId, name, 'REQUESTED').ref };
+    const sandbox = request.sandbox;
+    return { partnerRef: createJob(sandbox, sandbox.partnerAccounts, 'NFX', lineId, lineId, name, 'REQUESTED').ref };
   });
   partner.post<{ Params: { ref: string } }>('/partner/accounts/:ref/deactivate', async (request, reply) =>
-    updateJob(partnerAccounts, request.params.ref, 'DEACTIVATED', reply),
+    updateJob(request.sandbox.partnerAccounts, request.params.ref, 'DEACTIVATED', reply),
   );
 });
 
@@ -265,11 +325,12 @@ app.register(async (billing) => {
   billing.addHook('onRequest', simulated('billing'));
   billing.post<{ Body: { lineId: string; accountId: string; product: string } }>('/billing/subscriptions', async (request) => {
     const { lineId, accountId, product } = request.body;
+    const { subscriptions } = request.sandbox;
     if (!subscriptions.has(lineId)) subscriptions.set(lineId, { lineId, accountId, product, since: now() });
     return subscriptions.get(lineId);
   });
   billing.post<{ Params: { lineId: string } }>('/billing/subscriptions/:lineId/stop', async (request, reply) => {
-    const subscription = subscriptions.get(request.params.lineId);
+    const subscription = request.sandbox.subscriptions.get(request.params.lineId);
     if (!subscription) return reply.code(404).send({ error: `no subscription for ${request.params.lineId}` });
     subscription.until ??= now();
     return subscription;
@@ -278,18 +339,21 @@ app.register(async (billing) => {
 
 // --- Admin, used by the console's drawer through the fulfilment API ---------------------------------
 
-app.get('/admin/state', async () => ({
-  modes,
-  portfolioRows: [...rows.values()].reverse(),
-  providerOrders: [...providerOrders.values()].reverse(),
-  consignments: [...consignments.values()].reverse(),
-  visits: [...visits.values()].reverse(),
-  partnerAccounts: [...partnerAccounts.values()].reverse(),
-  subscriptions: [...subscriptions.values()].reverse(),
-}));
+app.get('/admin/state', async (request) => {
+  const sandbox = request.sandbox;
+  return {
+    modes: sandbox.modes,
+    portfolioRows: [...sandbox.rows.values()].reverse(),
+    providerOrders: [...sandbox.providerOrders.values()].reverse(),
+    consignments: [...sandbox.consignments.values()].reverse(),
+    visits: [...sandbox.visits.values()].reverse(),
+    partnerAccounts: [...sandbox.partnerAccounts.values()].reverse(),
+    subscriptions: [...sandbox.subscriptions.values()].reverse(),
+  };
+});
 
 // The catalogue's routes without its simulated health, so the console's Routes page always loads.
-app.get('/admin/routes', async () => ({ routes }));
+app.get('/admin/routes', async (request) => ({ routes: request.sandbox.routes }));
 
 app.put<{ Params: { system: string }; Body: { mode: Mode } }>('/admin/systems/:system', async (request, reply) => {
   const system = request.params.system as System;
@@ -297,13 +361,16 @@ app.put<{ Params: { system: string }; Body: { mode: Mode } }>('/admin/systems/:s
   if (!SYSTEMS.includes(system) || !['healthy', 'slow', 'failing'].includes(mode)) {
     return reply.code(400).send({ error: `expected system ${SYSTEMS.join('|')} and mode healthy|slow|failing` });
   }
-  modes[system] = mode;
-  return { modes };
+  request.sandbox.modes[system] = mode;
+  return { modes: request.sandbox.modes };
 });
 
-app.post('/admin/reset', async () => {
-  reset();
-  return { modes };
+// Resets the caller's sandbox only.
+app.post('/admin/reset', async (request) => {
+  const key = request.headers[SANDBOX_HEADER] as string;
+  const sandbox = freshSandbox();
+  sandboxes.set(key, sandbox);
+  return { modes: sandbox.modes };
 });
 
 const port = Number(process.env.PORT ?? 8090);

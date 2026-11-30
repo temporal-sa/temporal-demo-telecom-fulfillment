@@ -52,7 +52,7 @@ import {
   releaseLineSignal,
   replaceLineSignal,
 } from './messages.js';
-import { AccountIdAttribute, RowStatusAttribute } from './search-attributes.js';
+import { AccountIdAttribute, RowStatusAttribute, SandboxAttribute } from './search-attributes.js';
 
 // Every downstream call retries 1s, 2s, 4s, 8s, then every 10s, with no attempt limit: giving up
 // halfway would leave Portfolio, the provider and billing disagreeing about the customer.
@@ -62,6 +62,14 @@ const fulfilment = proxyActivities<FulfilmentActivities>({
 });
 
 const TIMELINE_LIMIT = 60;
+
+// A browser sandbox lasts as long as its portfolio's Workflow Execution Timeout, which the API sets
+// when it starts the portfolio. The lines and ceases a portfolio starts get what is left of it, so
+// an abandoned sandbox closes all of its Workflows together.
+function restOfSandbox(): { workflowExecutionTimeout?: number } {
+  const expires = workflowInfo().executionExpirationTime;
+  return expires ? { workflowExecutionTimeout: Math.max(expires.getTime() - Date.now(), 1_000) } : {};
+}
 
 // Each Workflow keeps its own history and serves it to the console through the `history` Query.
 // It stays out of the memo, so a memo write doesn't copy the whole history into the Event History.
@@ -78,16 +86,16 @@ function journal(carried: TimelineEntry[] = []) {
 }
 
 // The undo half of each route action, shared by a line cancelled before activation and a cease.
-function undoAction(action: ActionName, ref: string): Promise<string> {
+function undoAction(session: string, action: ActionName, ref: string): Promise<string> {
   switch (action) {
     case 'provider.ceaseVoiceAndData':
-      return fulfilment.ceaseVoiceAndDataOrder(ref);
+      return fulfilment.ceaseVoiceAndDataOrder(session, ref);
     case 'logistics.recall':
-      return fulfilment.recallKit(ref);
+      return fulfilment.recallKit(session, ref);
     case 'engineer.cancelVisit':
-      return fulfilment.cancelEngineerVisit(ref);
+      return fulfilment.cancelEngineerVisit(session, ref);
     case 'partner.deactivate':
-      return fulfilment.deactivatePartnerAccount(ref);
+      return fulfilment.deactivatePartnerAccount(session, ref);
     default:
       throw ApplicationFailure.nonRetryable(`${action} doesn't undo anything`);
   }
@@ -112,8 +120,8 @@ interface PortfolioCarried {
   timeline: TimelineEntry[];
 }
 
-export async function portfolio(input: { accountId: string; carried?: PortfolioCarried }): Promise<void> {
-  const { accountId } = input;
+export async function portfolio(input: { session: string; accountId: string; carried?: PortfolioCarried }): Promise<void> {
+  const { session, accountId } = input;
   const view: PortfolioView = input.carried?.view ?? { accountId, lines: [], orders: [], rev: 0 };
   const { timeline, record } = journal(input.carried?.timeline);
   const work: PortfolioWork[] = [];
@@ -272,7 +280,7 @@ export async function portfolio(input: { accountId: string; carried?: PortfolioC
   // fine, because its last report reaches the portfolio first and the portfolio acts on that.
   async function tell(lineId: string, send: (handle: ReturnType<typeof getExternalWorkflowHandle>) => Promise<void>): Promise<void> {
     try {
-      await send(getExternalWorkflowHandle(lineWorkflowId(lineId)));
+      await send(getExternalWorkflowHandle(lineWorkflowId(session, lineId)));
     } catch (err) {
       log.info('line had already finished', { line: lineId, error: String(err) });
     }
@@ -282,21 +290,23 @@ export async function portfolio(input: { accountId: string; carried?: PortfolioC
     switch (job.kind) {
       case 'order': {
         const { order, lines } = job;
-        await fulfilment.registerPortfolioChanges({
+        await fulfilment.registerPortfolioChanges(session, {
           accountId,
           orderId: order.orderId,
           lines: lines.map(({ lineId, product, replaces }) => ({ lineId, product, replaces })),
         });
         for (const added of lines) {
-          const lineInput: LineInput = { lineId: added.lineId, accountId, orderId: order.orderId, product: added.product, replaces: added.replaces };
+          const lineInput: LineInput = { session, lineId: added.lineId, accountId, orderId: order.orderId, product: added.product, replaces: added.replaces };
           // ABANDON: the line runs until it's active or cancelled, which can outlast this run of the
           // portfolio when it continues as new.
           await startChild(productLine, {
-            workflowId: lineWorkflowId(added.lineId),
+            workflowId: lineWorkflowId(session, added.lineId),
             args: [lineInput],
             parentClosePolicy: 'ABANDON',
+            ...restOfSandbox(),
             memo: { line: newLineView(lineInput) },
             typedSearchAttributes: [
+              { key: SandboxAttribute, value: session },
               { key: AccountIdAttribute, value: accountId },
               { key: RowStatusAttribute, value: 'BEGIN' },
             ],
@@ -318,13 +328,15 @@ export async function portfolio(input: { accountId: string; carried?: PortfolioC
         return;
       case 'cease': {
         const target = line(job.lineId)!;
-        const ceaseInput: CeaseInput = { line: { ...lineSummary(target), accountId }, reason: job.reason, replacedBy: job.replacedBy };
+        const ceaseInput: CeaseInput = { session, line: { ...lineSummary(target), accountId }, reason: job.reason, replacedBy: job.replacedBy };
         await startChild(ceaseLine, {
-          workflowId: ceaseWorkflowId(job.lineId),
+          workflowId: ceaseWorkflowId(session, job.lineId),
           args: [ceaseInput],
           parentClosePolicy: 'ABANDON',
+          ...restOfSandbox(),
           memo: { cease: newCeaseView(ceaseInput) },
           typedSearchAttributes: [
+            { key: SandboxAttribute, value: session },
             { key: AccountIdAttribute, value: accountId },
             { key: RowStatusAttribute, value: target.rowStatus },
           ],
@@ -342,7 +354,7 @@ export async function portfolio(input: { accountId: string; carried?: PortfolioC
     await condition(() => work.length > 0 || workflowInfo().continueAsNewSuggested);
     if (work.length === 0) {
       await condition(allHandlersFinished);
-      if (work.length === 0) await continueAsNew<typeof portfolio>({ accountId, carried: { view, timeline } });
+      if (work.length === 0) await continueAsNew<typeof portfolio>({ session, accountId, carried: { view, timeline } });
       continue;
     }
     await carryOut(work.shift()!);
@@ -359,10 +371,10 @@ export async function portfolio(input: { accountId: string; carried?: PortfolioC
 type Ending = { kind: 'replace'; byLineId: string; bundleBehaviour: BundleBehaviour } | { kind: 'cancel'; reason: string };
 
 export async function productLine(input: LineInput): Promise<LineStatus> {
-  const { lineId, accountId, product } = input;
+  const { session, lineId, accountId, product } = input;
   const view = newLineView(input);
   const { record } = journal();
-  const portfolioHandle = getExternalWorkflowHandle(portfolioWorkflowId(accountId));
+  const portfolioHandle = getExternalWorkflowHandle(portfolioWorkflowId(session, accountId));
 
   let route: Route | undefined;
   const received = new Set<EventName>(); // events that have arrived and count
@@ -464,7 +476,7 @@ export async function productLine(input: LineInput): Promise<LineStatus> {
   setHandler(
     changeRouteUpdate,
     async ({ version, compensate }) => {
-      const next = await fulfilment.loadRoute(product, version);
+      const next = await fulfilment.loadRoute(session, product, version);
       const accepted = steps().find((s) => s.accepted);
       if (accepted && performed.has(accepted.id) && !next.stages.some((stage) => stage.steps.some((s) => s.id === accepted.id))) {
         throw ApplicationFailure.nonRetryable(`v${version} has no step "${accepted.id}", which has already been accepted downstream`);
@@ -486,7 +498,7 @@ export async function productLine(input: LineInput): Promise<LineStatus> {
   );
 
   async function setRow(status: RowStatus, reason: string): Promise<void> {
-    await fulfilment.setPortfolioRowStatus(lineId, status, reason);
+    await fulfilment.setPortfolioRowStatus(session, lineId, status, reason);
     view.rowStatus = status;
     record(`Portfolio row ${status} (${reason})`);
     await publish();
@@ -497,14 +509,14 @@ export async function productLine(input: LineInput): Promise<LineStatus> {
     const params = step.params ?? {};
     switch (action) {
       case 'provider.submitVoiceAndData':
-        view.providerOrderRef = await fulfilment.submitVoiceAndDataOrder({ lineId, accountId, product, migrateFrom });
+        view.providerOrderRef = await fulfilment.submitVoiceAndDataOrder(session, { lineId, accountId, product, migrateFrom });
         return view.providerOrderRef;
       case 'logistics.dispatch':
-        return fulfilment.dispatchKit({ lineId, stepId: step.id, item: params.item ?? step.name });
+        return fulfilment.dispatchKit(session, { lineId, stepId: step.id, item: params.item ?? step.name });
       case 'engineer.bookVisit':
-        return fulfilment.bookEngineerVisit({ lineId, stepId: step.id, job: params.job ?? step.name });
+        return fulfilment.bookEngineerVisit(session, { lineId, stepId: step.id, job: params.job ?? step.name });
       case 'partner.activate':
-        return fulfilment.activatePartnerAccount({ lineId, partner: params.partner ?? 'Partner' });
+        return fulfilment.activatePartnerAccount(session, { lineId, partner: params.partner ?? 'Partner' });
       default:
         throw ApplicationFailure.nonRetryable(`${action} isn't a forward action`);
     }
@@ -555,7 +567,7 @@ export async function productLine(input: LineInput): Promise<LineStatus> {
     const undo = step.undo!;
     view.steps[step.id] = 'undoing';
     await publish();
-    await undoAction(undo.action, refs[step.id]);
+    await undoAction(session, undo.action, refs[step.id]);
     if (undo.waitFor) {
       undoWaits.add(undo.waitFor);
       await publish(`Waiting for ${undo.waitFor}`);
@@ -623,7 +635,7 @@ export async function productLine(input: LineInput): Promise<LineStatus> {
   // --- The line's lifecycle ------------------------------------------------------------------------
 
   // Loaded once and recorded in history: the line keeps this version unless an operator moves it.
-  route = await fulfilment.loadRoute(product);
+  route = await fulfilment.loadRoute(session, product);
   view.routeVersion = route.version;
   for (const step of steps()) view.steps[step.id] = 'pending';
   record(`Route ${PRODUCTS[product].name} v${view.routeVersion} loaded from the product catalogue`);
@@ -649,7 +661,7 @@ export async function productLine(input: LineInput): Promise<LineStatus> {
     await publish('Activated: moving the row to AC and starting billing');
     await setRow('AC', 'ACTIVATED');
     // Billing starts only now, so the customer never pays for a line that isn't provisioned.
-    await fulfilment.startBilling({ lineId, accountId, product });
+    await fulfilment.startBilling(session, { lineId, accountId, product });
     view.billing.since = new Date().toISOString();
     view.status = 'ACTIVE';
     view.undo = undoPlan();
@@ -660,7 +672,7 @@ export async function productLine(input: LineInput): Promise<LineStatus> {
     // CROSSGRADE cease, as the scenario shows, and nothing is undone.
     const byLineId = ending!.byLineId;
     for (const step of steps()) if (view.steps[step.id] !== 'done') view.steps[step.id] = 'dropped';
-    await fulfilment.logPortfolioRowEvent(lineId, `CEASE (CROSSGRADE): provider order ${view.providerOrderRef} migrates to ${byLineId}`);
+    await fulfilment.logPortfolioRowEvent(session, lineId, `CEASE (CROSSGRADE): provider order ${view.providerOrderRef} migrates to ${byLineId}`);
     view.status = 'MIGRATED';
     record(`Provider order ${view.providerOrderRef} handed to ${byLineId}; row stays AP with a CROSSGRADE cease`);
     await publish('Migrated to its replacement');
@@ -689,7 +701,7 @@ export async function productLine(input: LineInput): Promise<LineStatus> {
 // =================================================================================================
 
 export async function ceaseLine(input: CeaseInput): Promise<LineStatus> {
-  const { line, reason, replacedBy } = input;
+  const { session, line, reason, replacedBy } = input;
   const { lineId, accountId } = line;
   const view = newCeaseView(input);
   const { record } = journal();
@@ -705,7 +717,7 @@ export async function ceaseLine(input: CeaseInput): Promise<LineStatus> {
   async function report(status: LineStatus): Promise<void> {
     const { accountId: _, ...summary } = line;
     try {
-      await getExternalWorkflowHandle(portfolioWorkflowId(accountId)).signal(lineChangedSignal, { ...summary, status, rowStatus: view.rowStatus, billing: view.billing });
+      await getExternalWorkflowHandle(portfolioWorkflowId(session, accountId)).signal(lineChangedSignal, { ...summary, status, rowStatus: view.rowStatus, billing: view.billing });
     } catch (err) {
       log.warn('portfolio could not be signalled', { error: String(err) });
     }
@@ -725,7 +737,7 @@ export async function ceaseLine(input: CeaseInput): Promise<LineStatus> {
     const state = view.steps.find((s) => s.stepId === step.stepId)!;
     state.state = 'undoing';
     show();
-    await undoAction(step.action, step.ref);
+    await undoAction(session, step.action, step.ref);
     if (step.waitFor) {
       view.awaiting.push(step.waitFor);
       show(`Waiting for ${step.waitFor}`);
@@ -739,21 +751,21 @@ export async function ceaseLine(input: CeaseInput): Promise<LineStatus> {
 
   record(`Ceasing ${lineId}: ${reason}`);
   show('Stopping billing');
-  await fulfilment.stopBilling(lineId);
+  await fulfilment.stopBilling(session, lineId);
   view.billing = { ...view.billing, until: new Date().toISOString() };
   record('Billing stopped');
   show();
   await report('ACTIVE');
 
   if (replacedBy) {
-    await fulfilment.logPortfolioRowEvent(lineId, `CEASE (CROSSGRADE): service migrated to ${replacedBy}`);
+    await fulfilment.logPortfolioRowEvent(session, lineId, `CEASE (CROSSGRADE): service migrated to ${replacedBy}`);
     record(`Service migrated to ${replacedBy}; nothing to undo`);
   } else {
     show('Undoing what the line set up');
     for (const stage of [...(line.undo ?? [])].reverse()) await Promise.all(stage.map(undo));
   }
 
-  await fulfilment.setPortfolioRowStatus(lineId, 'CE', replacedBy ? 'CROSSGRADE_COMPLETED' : 'CUSTOMER_REQUESTED_CEASE');
+  await fulfilment.setPortfolioRowStatus(session, lineId, 'CE', replacedBy ? 'CROSSGRADE_COMPLETED' : 'CUSTOMER_REQUESTED_CEASE');
   view.rowStatus = 'CE';
   view.status = 'CEASED';
   record('Portfolio row CE');

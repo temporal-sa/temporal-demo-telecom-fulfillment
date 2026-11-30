@@ -55,7 +55,7 @@ export function DownstreamDrawer({ open, state, onClose, onChanged, onError }: P
   };
 
   const reset = async () => {
-    if (!window.confirm('Delete every customer and line, reset the routes to v1, and reset the simulated systems?')) return;
+    if (!window.confirm("Delete this browser's customers and lines, reset its routes to v1, and reset its simulated systems?")) return;
     setResetting(true);
     try {
       await api.reset();
@@ -159,7 +159,7 @@ export function DownstreamDrawer({ open, state, onClose, onChanged, onError }: P
 
           <section className="card" aria-labelledby="reset-heading">
             <h3 id="reset-heading">Reset the sandbox</h3>
-            <p className="small subtle">Deletes every portfolio and line execution, puts each product back on its v1 route, and clears the simulated systems.</p>
+            <p className="small subtle">Your browser has a sandbox of its own: its customers, routes and simulated systems. This deletes its portfolio and line executions, puts each product back on its v1 route, and clears its simulated systems. Other people's sandboxes are untouched. Each customer's Workflows close by themselves 24 hours after its first order.</p>
             <div className="button-row">
               <button type="button" className="button secondary" onClick={reset} disabled={resetting}>
                 {resetting ? 'Resetting…' : 'Reset sandbox'}

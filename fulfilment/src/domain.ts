@@ -149,6 +149,8 @@ export type LineStatus = 'PROVISIONING' | 'ACTIVE' | 'CANCELLED' | 'MIGRATED' | 
 export type StepState = 'pending' | 'running' | 'waiting' | 'done' | 'undoing' | 'undone' | 'dropped';
 
 export interface LineInput {
+  // The browser sandbox the line belongs to (see portfolioWorkflowId).
+  session: string;
   lineId: string;
   accountId: string;
   orderId: string;
@@ -242,6 +244,7 @@ export interface Release {
 // --- Ceasing a live line --------------------------------------------------------------------------
 
 export interface CeaseInput {
+  session: string;
   line: LineSummary & { accountId: string };
   reason: string;
   // Set when the line's replacement is live: the service was migrated, so billing stops but
@@ -297,18 +300,24 @@ export interface PortfolioView {
   rev: number;
 }
 
-export function portfolioWorkflowId(accountId: string): string {
-  return `portfolio-${accountId}`;
+// Every browser gets its own sandbox: its own customers, lines and simulated downstream systems.
+// `session` is the sandbox's opaque key (the API derives it from the browser's cookie), so two
+// browsers that pick the same account or order ID still get different Workflows.
+export function portfolioWorkflowId(session: string, accountId: string): string {
+  return `portfolio-${session}-${accountId}`;
 }
 
 export function lineIdFor(orderId: string, n: number): string {
   return `${orderId}-${n}`;
 }
 
-export function lineWorkflowId(lineId: string): string {
-  return `line-${lineId}`;
+export function lineWorkflowId(session: string, lineId: string): string {
+  return `line-${session}-${lineId}`;
 }
 
-export function ceaseWorkflowId(lineId: string): string {
-  return `cease-${lineId}`;
+export function ceaseWorkflowId(session: string, lineId: string): string {
+  return `cease-${session}-${lineId}`;
 }
+
+// The header that tells the simulated downstream systems which sandbox a call belongs to.
+export const SANDBOX_HEADER = 'x-fulfilment-sandbox';

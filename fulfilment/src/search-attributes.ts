@@ -4,3 +4,5 @@ import { defineSearchAttributeKey, SearchAttributeType } from '@temporalio/commo
 // the Temporal UI, for example RowStatus="AP" AND AccountId="ACC-123456".
 export const RowStatusAttribute = defineSearchAttributeKey('RowStatus', SearchAttributeType.KEYWORD);
 export const AccountIdAttribute = defineSearchAttributeKey('AccountId', SearchAttributeType.KEYWORD);
+// The browser sandbox a Workflow belongs to, so the console lists only its own browser's work.
+export const SandboxAttribute = defineSearchAttributeKey('Sandbox', SearchAttributeType.KEYWORD);

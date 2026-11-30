@@ -6,6 +6,7 @@ services:
     command: >-
       server start-dev --ip 0.0.0.0 --ui-port 8233 --log-level warn
       --search-attribute RowStatus=Keyword --search-attribute AccountId=Keyword
+      --search-attribute Sandbox=Keyword
     ports:
       - "127.0.0.1:7233:7233"
       - "127.0.0.1:8233:8233"

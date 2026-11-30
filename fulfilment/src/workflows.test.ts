@@ -25,6 +25,8 @@ import { changeRouteUpdate, historyQuery, lineEventSignal, placeOrderUpdate } fr
 import type { portfolio } from './workflows.js';
 
 const taskQueue = `test-${randomBytes(4).toString('hex')}`;
+// The browser sandbox every test Workflow belongs to (the API derives one per browser).
+const session = randomBytes(8).toString('hex');
 
 // --- The routes the catalogue serves (the same shape as the demo's seed routes) ---------------------
 
@@ -76,22 +78,22 @@ const billing = new Map<string, 'BILLING' | 'STOPPED'>();
 const submitFailures = new Map<string, number>();
 
 const fakeActivities: FulfilmentActivities = {
-  async loadRoute(product: ProductCode, version?: number) {
+  async loadRoute(_session: string, product: ProductCode, version?: number) {
     const versions = catalogue.filter((r) => r.product === product);
     const route = version === undefined ? versions.at(-1) : versions.find((r) => r.version === version);
     if (!route) throw ApplicationFailure.nonRetryable(`no route ${product} v${version}`, 'CatalogueRejected');
     return structuredClone(route);
   },
-  async registerPortfolioChanges({ lines }) {
+  async registerPortfolioChanges(_session, { lines }) {
     for (const line of lines) rowMoves.set(line.lineId, rowMoves.get(line.lineId) ?? []);
   },
-  async setPortfolioRowStatus(lineId, status) {
+  async setPortfolioRowStatus(_session, lineId, status) {
     if (rowMoves.get(lineId)!.at(-1) !== status) rowMoves.get(lineId)!.push(status);
   },
-  async logPortfolioRowEvent(lineId, note) {
+  async logPortfolioRowEvent(_session, lineId, note) {
     rowEvents.set(lineId, [...(rowEvents.get(lineId) ?? []), note]);
   },
-  async submitVoiceAndDataOrder({ lineId, migrateFrom }) {
+  async submitVoiceAndDataOrder(_session, { lineId, migrateFrom }) {
     const failuresLeft = submitFailures.get(lineId) ?? 0;
     if (failuresLeft > 0) {
       submitFailures.set(lineId, failuresLeft - 1);
@@ -100,38 +102,38 @@ const fakeActivities: FulfilmentActivities = {
     submissions.set(lineId, { ref: `SNS-${lineId}`, migrateFrom });
     return `SNS-${lineId}`;
   },
-  async ceaseVoiceAndDataOrder(ref) {
+  async ceaseVoiceAndDataOrder(_session, ref) {
     calls.push(`cease ${ref}`);
     return ref;
   },
-  async dispatchKit({ lineId, stepId }) {
+  async dispatchKit(_session, { lineId, stepId }) {
     calls.push(`dispatch ${lineId}/${stepId}`);
     return `CON-${lineId}/${stepId}`;
   },
-  async recallKit(ref) {
+  async recallKit(_session, ref) {
     calls.push(`recall ${ref}`);
     return ref;
   },
-  async bookEngineerVisit({ lineId, stepId }) {
+  async bookEngineerVisit(_session, { lineId, stepId }) {
     calls.push(`book ${lineId}/${stepId}`);
     return `VIS-${lineId}/${stepId}`;
   },
-  async cancelEngineerVisit(ref) {
+  async cancelEngineerVisit(_session, ref) {
     calls.push(`cancel ${ref}`);
     return ref;
   },
-  async activatePartnerAccount({ lineId }) {
+  async activatePartnerAccount(_session, { lineId }) {
     calls.push(`partner ${lineId}`);
     return `NFX-${lineId}`;
   },
-  async deactivatePartnerAccount(ref) {
+  async deactivatePartnerAccount(_session, ref) {
     calls.push(`deactivate ${ref}`);
     return ref;
   },
-  async startBilling({ lineId }) {
+  async startBilling(_session, { lineId }) {
     billing.set(lineId, 'BILLING');
   },
-  async stopBilling(lineId) {
+  async stopBilling(_session, lineId) {
     billing.set(lineId, 'STOPPED');
   },
 };
@@ -169,9 +171,9 @@ async function order(accountId: string, items: OrderItem[], bundleBehaviour?: Bu
     args: [{ orderId, items, bundleBehaviour }],
     updateId: orderId,
     startWorkflowOperation: new WithStartWorkflowOperation<typeof portfolio>('portfolio', {
-      workflowId: portfolioWorkflowId(accountId),
+      workflowId: portfolioWorkflowId(session, accountId),
       taskQueue,
-      args: [{ accountId }],
+      args: [{ session, accountId }],
       workflowIdConflictPolicy: 'USE_EXISTING',
     }),
   });
@@ -192,8 +194,8 @@ async function memo<T>(workflowId: string, key: string): Promise<T | undefined> 
   }
 }
 
-const line = (lineId: string) => memo<LineView>(lineWorkflowId(lineId), 'line');
-const cease = (lineId: string) => memo<CeaseView>(ceaseWorkflowId(lineId), 'cease');
+const line = (lineId: string) => memo<LineView>(lineWorkflowId(session, lineId), 'line');
+const cease = (lineId: string) => memo<CeaseView>(ceaseWorkflowId(session, lineId), 'cease');
 
 // Polls a memo until the check passes; the memo is what the console reads.
 async function poll<T>(read: () => Promise<T | undefined>, check: (view: T) => boolean, what: string): Promise<T> {
@@ -214,11 +216,11 @@ const historyOf = (workflowId: string) => env.client.workflow.getHandle(workflow
 const waitingFor = (event: EventName) => (view: LineView) => view.awaiting.includes(event);
 
 async function send(lineId: string, ...events: EventName[]): Promise<void> {
-  for (const type of events) await env.client.workflow.getHandle(lineWorkflowId(lineId)).signal(lineEventSignal, { type });
+  for (const type of events) await env.client.workflow.getHandle(lineWorkflowId(session, lineId)).signal(lineEventSignal, { type });
 }
 
 async function sendToCease(lineId: string, type: EventName): Promise<void> {
-  await env.client.workflow.getHandle(ceaseWorkflowId(lineId)).signal(lineEventSignal, { type });
+  await env.client.workflow.getHandle(ceaseWorkflowId(session, lineId)).signal(lineEventSignal, { type });
 }
 
 async function activeSuperfast(accountId: string): Promise<string> {
@@ -268,7 +270,7 @@ describe('a multi-product order', () => {
     for (const id of [broadband, tv, netflix]) expect(billing.get(id)).toBe('BILLING');
 
     // Provisioning is done, so the line's Workflow has ended; the portfolio holds the live line.
-    expect(await env.client.workflow.getHandle(lineWorkflowId(broadband)).result()).toBe('ACTIVE');
+    expect(await env.client.workflow.getHandle(lineWorkflowId(session, broadband)).result()).toBe('ACTIVE');
   });
 });
 
@@ -323,9 +325,9 @@ describe('an upgrade before activation', () => {
       args: [{ orderId, items: [{ type: 'ADD', product: 'BROADBAND_SUPERFAST' }] }],
       updateId: orderId,
       startWorkflowOperation: new WithStartWorkflowOperation<typeof portfolio>('portfolio', {
-        workflowId: portfolioWorkflowId(accountId),
+        workflowId: portfolioWorkflowId(session, accountId),
         taskQueue,
-        args: [{ accountId }],
+        args: [{ session, accountId }],
         workflowIdConflictPolicy: 'USE_EXISTING',
       }),
     });
@@ -371,7 +373,7 @@ describe('the race between activation and an upgrade', () => {
     await until(original, (v) => v.rowStatus === 'PAX', 'PAX');
 
     await send(original, 'VOICE_AND_DATA_ORDER_COMPLETED');
-    const logged = await poll(() => historyOf(lineWorkflowId(original)), (h) => h.some((e) => e.tone === 'ignored'), 'logged');
+    const logged = await poll(() => historyOf(lineWorkflowId(session, original)), (h) => h.some((e) => e.tone === 'ignored'), 'logged');
     expect(logged.find((e) => e.tone === 'ignored')!.text).toBe('VOICE_AND_DATA_ORDER_COMPLETED received in PAX: no transition, only logged');
     expect((await line(original))!.status).toBe('PROVISIONING');
   });
@@ -420,7 +422,7 @@ describe('ceasing a live line', () => {
     expect(rowMoves.get(original)).toEqual(['RQ', 'AP', 'AC', 'CE']);
 
     // The portfolio hears about it, and refuses to cease the line twice.
-    await poll(() => memo<PortfolioView>(portfolioWorkflowId(accountId), 'portfolio'), (p) => p.lines[0].status === 'CEASED', 'portfolio sees it ceased');
+    await poll(() => memo<PortfolioView>(portfolioWorkflowId(session, accountId), 'portfolio'), (p) => p.lines[0].status === 'CEASED', 'portfolio sees it ceased');
     expect(await refusal(order(accountId, [{ type: 'CEASE', lineId: original }]))).toContain('ceased');
   });
 });
@@ -465,7 +467,7 @@ describe('route versions', () => {
       expect((await until(fresh, (v) => v.routeVersion !== undefined, 'routed')).routeVersion).toBe(2);
       expect((await line(pinned))!.routeVersion).toBe(1);
 
-      await env.client.workflow.getHandle(lineWorkflowId(moved)).executeUpdate(changeRouteUpdate, { args: [{ version: 2, compensate: true }] });
+      await env.client.workflow.getHandle(lineWorkflowId(session, moved)).executeUpdate(changeRouteUpdate, { args: [{ version: 2, compensate: true }] });
       const after = await until(moved, waitingFor('ENGINEER_VISIT_COMPLETED'), 'waiting for the install visit');
       expect(after.routeVersion).toBe(2);
       expect(after.retired).toEqual([{ id: 'hub', name: 'Send hub', fromVersion: 1, state: 'undone' }]);
@@ -477,12 +479,12 @@ describe('route versions', () => {
       await until(moved, (v) => v.status === 'ACTIVE', 'active');
 
       // Without compensation, the hub already sent stays with the customer; the line stops waiting for it.
-      await env.client.workflow.getHandle(lineWorkflowId(kept)).executeUpdate(changeRouteUpdate, { args: [{ version: 2, compensate: false }] });
+      await env.client.workflow.getHandle(lineWorkflowId(session, kept)).executeUpdate(changeRouteUpdate, { args: [{ version: 2, compensate: false }] });
       const keptAfter = await until(kept, waitingFor('ENGINEER_VISIT_COMPLETED'), 'waiting for the install visit');
       expect(keptAfter.retired).toEqual([{ id: 'hub', name: 'Send hub', fromVersion: 1, state: 'dropped' }]);
       expect(calls).not.toContain(`recall CON-${kept}/hub`);
 
-      const sameVersion = await refusal(env.client.workflow.getHandle(lineWorkflowId(pinned)).executeUpdate(changeRouteUpdate, { args: [{ version: 1, compensate: false }] }));
+      const sameVersion = await refusal(env.client.workflow.getHandle(lineWorkflowId(session, pinned)).executeUpdate(changeRouteUpdate, { args: [{ version: 1, compensate: false }] }));
       expect(sameVersion).toContain('already on v1');
     } finally {
       catalogue.splice(catalogue.indexOf(v2), 1);

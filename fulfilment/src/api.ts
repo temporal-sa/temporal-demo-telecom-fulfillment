@@ -3,6 +3,11 @@
 // List and Describe, so the console keeps working while the Worker is down. The only Query is
 // `history`, for the detail views, and the API sends it only when a memo's `rev` says the history
 // has changed: an open console doesn't Query on every refresh.
+//
+// Each browser has a sandbox of its own, keyed by a random cookie: its customers, lines, route
+// catalogue and simulated systems. Every Workflow ID, List query, Signal, Update and downstream call
+// carries the sandbox key, so one browser can't see or change another's work.
+import { createHash, randomBytes } from 'node:crypto';
 import fastifyStatic from '@fastify/static';
 import {
   Client,
@@ -12,7 +17,7 @@ import {
   WorkflowUpdateFailedError,
   type WorkflowExecutionDescription,
 } from '@temporalio/client';
-import Fastify, { type FastifyReply } from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { requiredEnv, temporalConfig } from './config.js';
 import {
   type BundleBehaviour,
@@ -30,9 +35,10 @@ import {
   lineWorkflowId,
   portfolioWorkflowId,
   routeProblems,
+  SANDBOX_HEADER,
 } from './domain.js';
 import { changeRouteUpdate, historyQuery, lineEventSignal, placeOrderUpdate } from './messages.js';
-import { AccountIdAttribute } from './search-attributes.js';
+import { AccountIdAttribute, SandboxAttribute } from './search-attributes.js';
 import type { portfolio } from './workflows.js';
 
 const taskQueue = requiredEnv('TEMPORAL_TASK_QUEUE');
@@ -48,11 +54,43 @@ const ORDER_ID = /^ORD-[0-9A-Z]{6}$/;
 const ACCOUNT_ID = /^ACC-[0-9]{6}$/;
 const LINE_ID = /^ORD-[0-9A-Z]{6}-[0-9]+$/;
 const LIST_LIMIT = 100;
-// Scoped to this demo's Task Queue, so other runs on the same server (the tests) aren't listed.
-const IN_DEMO = `TaskQueue="${taskQueue}"`;
-const PORTFOLIOS_QUERY = `WorkflowType="portfolio" AND ExecutionStatus="Running" AND ${IN_DEMO}`;
 
-function executionUrl(workflowId: string): string {
+// --- Sandboxes -------------------------------------------------------------------------------------
+
+// A sandbox's portfolios close after this (their Workflow Execution Timeout), and the lines and ceases
+// they start close with them, so an abandoned sandbox doesn't leave Workflows open for ever.
+const SANDBOX_LIFETIME = '24 hours';
+const SANDBOX_COOKIE = 'fulfilment_sandbox';
+const COOKIE_VALUE = /^[A-Za-z0-9_-]{22}$/;
+const COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+
+function cookie(request: FastifyRequest, name: string): string | undefined {
+  for (const part of request.headers.cookie?.split(';') ?? []) {
+    const [key, ...value] = part.trim().split('=');
+    if (key === name) return value.join('=');
+  }
+  return undefined;
+}
+
+// The browser's sandbox key. The cookie is 128 random bits the API issues; the key is a hash of it
+// and the Task Queue, so the cookie never shows up in a Workflow ID, and a copy of the demo on another
+// Task Queue never shares a sandbox with it.
+function sandboxOf(request: FastifyRequest, reply: FastifyReply): string {
+  let token = cookie(request, SANDBOX_COOKIE);
+  if (!token || !COOKIE_VALUE.test(token)) {
+    token = randomBytes(16).toString('base64url');
+    const secure = request.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    reply.header('set-cookie', `${SANDBOX_COOKIE}=${token}; Path=/; Max-Age=${COOKIE_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax${secure}`);
+  }
+  return createHash('sha256').update(`${taskQueue}\n${token}`).digest('hex').slice(0, 16);
+}
+
+// Scoped to this demo's Task Queue and the browser's sandbox, so neither other browsers' work nor
+// other runs on the same server (the tests) are listed.
+const inSandbox = (session: string) => `TaskQueue="${taskQueue}" AND Sandbox="${session}"`;
+const portfoliosQuery = (session: string) => `WorkflowType="portfolio" AND ExecutionStatus="Running" AND ${inSandbox(session)}`;
+
+function executionUrl({ workflowId }: { workflowId: string }): string {
   return `${temporalUiUrl}/namespaces/${encodeURIComponent(namespace)}/workflows/${encodeURIComponent(workflowId)}`;
 }
 
@@ -132,14 +170,14 @@ function withCease(line: LineView, cease: CeaseView | undefined) {
   };
 }
 
-async function lineDetail(lineId: string) {
-  const [lineDescription, ceaseDescription] = await Promise.all([describe(lineWorkflowId(lineId)), describe(ceaseWorkflowId(lineId))]);
+async function lineDetail(session: string, lineId: string) {
+  const [lineDescription, ceaseDescription] = await Promise.all([describe(lineWorkflowId(session, lineId)), describe(ceaseWorkflowId(session, lineId))]);
   const line = lineDescription?.memo?.line as LineView | undefined;
   if (!lineDescription || !line) return undefined;
   const cease = ceaseDescription?.memo?.cease as CeaseView | undefined;
   const [lineHistory, ceaseHistory] = await Promise.all([
-    history(lineWorkflowId(lineId), line.rev),
-    cease ? history(ceaseWorkflowId(lineId), cease.rev) : null,
+    history(lineDescription.workflowId, line.rev),
+    cease ? history(ceaseDescription!.workflowId, cease.rev) : null,
   ]);
   const timeline = [...(lineHistory?.entries ?? []), ...(ceaseHistory?.entries ?? [])].sort((a, b) => a.at.localeCompare(b.at));
   return {
@@ -147,16 +185,16 @@ async function lineDetail(lineId: string) {
     timeline,
     historyCurrent: lineHistory?.current === true && (!cease || ceaseHistory?.current === true),
     pendingWork: [...pendingWork(lineDescription), ...(ceaseDescription ? pendingWork(ceaseDescription) : [])],
-    temporalUrl: executionUrl(lineWorkflowId(lineId)),
-    ceaseTemporalUrl: cease ? executionUrl(ceaseWorkflowId(lineId)) : null,
+    temporalUrl: executionUrl(lineDescription),
+    ceaseTemporalUrl: cease ? executionUrl(ceaseDescription!) : null,
   };
 }
 
-async function customer(accountId: string) {
-  const id = portfolioWorkflowId(accountId);
+async function customer(session: string, accountId: string) {
+  const id = portfolioWorkflowId(session, accountId);
   const [description, executions] = await Promise.all([
     describe(id),
-    list(`(WorkflowType="productLine" OR WorkflowType="ceaseLine") AND AccountId="${accountId}" AND ${IN_DEMO}`, (memo) =>
+    list(`(WorkflowType="productLine" OR WorkflowType="ceaseLine") AND AccountId="${accountId}" AND ${inSandbox(session)}`, (memo) =>
       memo as { line?: LineView; cease?: CeaseView } | undefined,
     ),
   ]);
@@ -179,12 +217,18 @@ async function customer(accountId: string) {
     timeline: portfolioHistory?.entries ?? [],
     historyCurrent: portfolioHistory?.current === true,
     pendingWork: pendingWork(description!),
-    temporalUrl: executionUrl(id),
+    temporalUrl: executionUrl(description!),
   };
 }
 
-async function downstream(path: string, init?: RequestInit) {
-  const response = await fetch(`${downstreamUrl}${path}`, { ...init, signal: AbortSignal.timeout(5_000) });
+// The simulated systems keep a separate state for each sandbox.
+async function downstream(session: string, path: string, init?: { method: 'POST' | 'PUT'; body?: unknown }) {
+  const response = await fetch(`${downstreamUrl}${path}`, {
+    method: init?.method ?? 'GET',
+    headers: { [SANDBOX_HEADER]: session, ...(init?.body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+    signal: AbortSignal.timeout(5_000),
+  });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(body.error ?? `downstream ${path}: HTTP ${response.status}`), { statusCode: response.status });
   return body;
@@ -199,7 +243,19 @@ function refused(err: unknown, reply: FastifyReply) {
   throw err;
 }
 
+declare module 'fastify' {
+  interface FastifyRequest {
+    sandbox: string;
+  }
+}
+
 const app = Fastify({ logger: false });
+app.decorateRequest('sandbox', '');
+
+// Every console request belongs to the browser's sandbox; a browser without one gets one here.
+app.addHook('onRequest', async (request, reply) => {
+  if (request.url.startsWith('/api/')) request.sandbox = sandboxOf(request, reply);
+});
 
 app.addHook('onResponse', async (request, reply) => {
   if (request.url.startsWith('/api/') && request.method !== 'GET') {
@@ -211,15 +267,16 @@ app.addHook('onResponse', async (request, reply) => {
 // published routes, and the downstream drawer.
 app.get<{ Querystring: { account?: string; line?: string } }>('/api/console', async (request) => {
   const { account, line } = request.query;
+  const session = request.sandbox;
   const [customers, selected, selectedLine, systems, catalogue] = await Promise.all([
-    list(PORTFOLIOS_QUERY, (memo) => {
+    list(portfoliosQuery(session), (memo) => {
       const p = memo?.portfolio as PortfolioView | undefined;
       return p && { accountId: p.accountId, lines: p.lines.map(({ undo: _undo, ...rest }) => rest), lastOrderAt: p.orders.at(-1)?.placedAt };
     }),
-    account && ACCOUNT_ID.test(account) ? customer(account) : undefined,
-    line && LINE_ID.test(line) ? lineDetail(line) : undefined,
-    downstream('/admin/state').catch(() => undefined),
-    downstream('/admin/routes').catch(() => undefined),
+    account && ACCOUNT_ID.test(account) ? customer(session, account) : undefined,
+    line && LINE_ID.test(line) ? lineDetail(session, line) : undefined,
+    downstream(session, '/admin/state').catch(() => undefined),
+    downstream(session, '/admin/routes').catch(() => undefined),
   ]);
   const routes = (catalogue?.routes ?? []) as Route[];
   return {
@@ -242,7 +299,8 @@ app.get<{ Querystring: { account?: string; line?: string } }>('/api/console', as
 
 // Places an order on a customer's portfolio, starting the portfolio if this is a new customer
 // (Update-With-Start). The browser picks the order ID, which is also the Update ID, so a retried
-// request is the same Update rather than a second order. Returns the portfolio as it is now.
+// request is the same Update rather than a second order. Returns the portfolio as it is now. A new
+// portfolio gets the sandbox's lifetime as its Workflow Execution Timeout.
 app.post<{ Body: { accountId: string; orderId: string; items: OrderItem[]; bundleBehaviour?: BundleBehaviour } }>(
   '/api/orders',
   async (request, reply) => {
@@ -257,12 +315,16 @@ app.post<{ Body: { accountId: string; orderId: string; items: OrderItem[]; bundl
       return reply.code(400).send({ error: 'items must be ADD {product, replaces?} or CEASE {lineId}; bundleBehaviour REVERT or PROVIDE' });
     }
     const startPortfolio = new WithStartWorkflowOperation<typeof portfolio>('portfolio', {
-      workflowId: portfolioWorkflowId(accountId),
+      workflowId: portfolioWorkflowId(request.sandbox, accountId),
       taskQueue,
-      args: [{ accountId }],
+      args: [{ session: request.sandbox, accountId }],
       workflowIdConflictPolicy: 'USE_EXISTING',
+      workflowExecutionTimeout: SANDBOX_LIFETIME,
       memo: { portfolio: { accountId, lines: [], orders: [], rev: 0 } satisfies PortfolioView },
-      typedSearchAttributes: [{ key: AccountIdAttribute, value: accountId }],
+      typedSearchAttributes: [
+        { key: SandboxAttribute, value: request.sandbox },
+        { key: AccountIdAttribute, value: accountId },
+      ],
     });
     try {
       const portfolioView = await client.workflow.executeUpdateWithStart(placeOrderUpdate, {
@@ -286,7 +348,7 @@ app.post<{ Params: { lineId: string }; Body: { type: EventName } }>('/api/lines/
   if (!LINE_ID.test(lineId) || !(type in EVENTS)) {
     return reply.code(400).send({ error: `type must be one of ${Object.keys(EVENTS).join(', ')}` });
   }
-  for (const workflowId of [lineWorkflowId(lineId), ceaseWorkflowId(lineId)]) {
+  for (const workflowId of [lineWorkflowId(request.sandbox, lineId), ceaseWorkflowId(request.sandbox, lineId)]) {
     try {
       await client.workflow.getHandle(workflowId).signal(lineEventSignal, { type });
       return reply.code(202).send({ accepted: true, to: workflowId });
@@ -305,7 +367,7 @@ app.post<{ Params: { lineId: string }; Body: { version: number; compensate: bool
     return reply.code(400).send({ error: 'expected {version: integer, compensate: boolean}' });
   }
   try {
-    return await client.workflow.getHandle(lineWorkflowId(lineId)).executeUpdate(changeRouteUpdate, { args: [{ version, compensate }] });
+    return await client.workflow.getHandle(lineWorkflowId(request.sandbox, lineId)).executeUpdate(changeRouteUpdate, { args: [{ version, compensate }] });
   } catch (err) {
     return refused(err, reply);
   }
@@ -319,37 +381,33 @@ app.post<{ Params: { product: ProductCode }; Body: Pick<Route, 'description' | '
   const problems = routeProblems({ product, version: 0, description, stages });
   if (problems.length > 0) return reply.code(400).send({ error: problems.join('; '), problems });
   try {
-    return reply.code(201).send(await downstream(`/catalogue/routes/${product}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ description, stages }),
-    }));
+    return reply.code(201).send(await downstream(request.sandbox, `/catalogue/routes/${product}`, { method: 'POST', body: { description, stages } }));
   } catch (err) {
     return reply.code((err as { statusCode?: number }).statusCode ?? 502).send({ error: (err as Error).message });
   }
 });
 
 app.put<{ Params: { system: string }; Body: { mode: string } }>('/api/downstream/systems/:system', async (request) => {
-  return downstream(`/admin/systems/${encodeURIComponent(request.params.system)}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ mode: request.body?.mode }),
-  });
+  return downstream(request.sandbox, `/admin/systems/${encodeURIComponent(request.params.system)}`, { method: 'PUT', body: { mode: request.body?.mode } });
 });
 
-// Back to a clean slate: delete every portfolio, line and cease execution (the server terminates running
-// ones first) and reset the simulated systems, including the catalogue's routes.
-app.post('/api/reset', async () => {
+// Back to a clean slate for this browser: delete its sandbox's portfolio, line and cease executions
+// (the server terminates running ones first) and reset its simulated systems, including the
+// catalogue's routes. Other browsers' sandboxes are untouched.
+app.post('/api/reset', async (request) => {
+  const session = request.sandbox;
   const executions = [];
-  for await (const execution of client.workflow.list({ query: IN_DEMO })) {
+  for await (const execution of client.workflow.list({ query: inSandbox(session) })) {
     executions.push({ workflowId: execution.workflowId, runId: execution.runId });
   }
-  histories.clear();
+  for (const workflowId of histories.keys()) {
+    if (workflowId.includes(`-${session}-`)) histories.delete(workflowId);
+  }
   await Promise.all([
     ...executions.map((workflowExecution) =>
       client.workflowService.deleteWorkflowExecution({ namespace, workflowExecution }).catch(() => undefined),
     ),
-    downstream('/admin/reset', { method: 'POST' }),
+    downstream(session, '/admin/reset', { method: 'POST' }),
   ]);
   return { deleted: executions.length };
 });

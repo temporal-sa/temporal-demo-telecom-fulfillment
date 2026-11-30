@@ -1,15 +1,16 @@
 import { ApplicationFailure, log } from '@temporalio/activity';
-import { type ProductCode, type Route, type RowStatus, routeProblems } from './domain.js';
+import { type ProductCode, type Route, type RowStatus, routeProblems, SANDBOX_HEADER } from './domain.js';
 
 // Activities are the only code that talks to the outside world: the product catalogue, Portfolio,
 // the SNS/OSS provider, logistics, field engineering, partners and billing, all over HTTP. Every
 // call is safe to repeat, because Temporal retries an attempt whose result it never heard back:
-// each system treats a repeat of the same line and step as the same request.
+// each system treats a repeat of the same line and step as the same request. Every Activity takes the
+// browser sandbox first and passes it on, so each sandbox has its own simulated systems.
 export function createActivities(downstreamUrl: string) {
-  async function call<T>(system: string, method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  async function call<T>(session: string, system: string, method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     const response = await fetch(`${downstreamUrl}${path}`, {
       method,
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      headers: { [SANDBOX_HEADER]: session, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(8_000),
     });
@@ -25,13 +26,13 @@ export function createActivities(downstreamUrl: string) {
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
-  const post = <T = void>(system: string, path: string, body: unknown) => call<T>(system, 'POST', path, body);
+  const post = <T = void>(session: string, system: string, path: string, body: unknown) => call<T>(session, system, 'POST', path, body);
 
   return {
     // Product catalogue: the route a product follows. Without a version, the one published now.
     // The result is recorded in the line's Event History, which is what pins the line to it.
-    async loadRoute(product: ProductCode, version?: number): Promise<Route> {
-      const route = await call<Route>('Catalogue', 'GET', `/catalogue/routes/${product}/${version ?? 'current'}`);
+    async loadRoute(session: string, product: ProductCode, version?: number): Promise<Route> {
+      const route = await call<Route>(session, 'Catalogue', 'GET', `/catalogue/routes/${product}/${version ?? 'current'}`);
       const problems = routeProblems(route);
       if (problems.length > 0) {
         throw ApplicationFailure.nonRetryable(`route ${product} v${route.version} can't be run: ${problems.join('; ')}`, 'RouteInvalid');
@@ -40,23 +41,23 @@ export function createActivities(downstreamUrl: string) {
     },
 
     // Portfolio: one row per product line, with its lifecycle (BEGIN, RQ, AP, PAX, CN, AC, CE).
-    async registerPortfolioChanges(change: { accountId: string; orderId: string; lines: { lineId: string; product: ProductCode; replaces?: string }[] }): Promise<void> {
-      await post('Portfolio', '/portfolio/registerPortfolioChanges', change);
+    async registerPortfolioChanges(session: string, change: { accountId: string; orderId: string; lines: { lineId: string; product: ProductCode; replaces?: string }[] }): Promise<void> {
+      await post(session, 'Portfolio', '/portfolio/registerPortfolioChanges', change);
       log.info('portfolio changes registered', { account: change.accountId, order: change.orderId, lines: change.lines.length });
     },
 
-    async setPortfolioRowStatus(lineId: string, status: RowStatus, reason: string): Promise<void> {
-      await post('Portfolio', `/portfolio/rows/${lineId}/status`, { status, reason });
+    async setPortfolioRowStatus(session: string, lineId: string, status: RowStatus, reason: string): Promise<void> {
+      await post(session, 'Portfolio', `/portfolio/rows/${lineId}/status`, { status, reason });
       log.info('portfolio row moved', { line: lineId, status, reason });
     },
 
-    async logPortfolioRowEvent(lineId: string, note: string): Promise<void> {
-      await post('Portfolio', `/portfolio/rows/${lineId}/events`, { note });
+    async logPortfolioRowEvent(session: string, lineId: string, note: string): Promise<void> {
+      await post(session, 'Portfolio', `/portfolio/rows/${lineId}/events`, { note });
     },
 
     // SNS/OSS provider. Idempotent on the line ID: a repeat returns the reference already issued.
-    async submitVoiceAndDataOrder(request: { lineId: string; accountId: string; product: ProductCode; migrateFrom?: string }): Promise<string> {
-      const { providerOrderRef } = await post<{ providerOrderRef: string }>('Provider', '/provider/orders', {
+    async submitVoiceAndDataOrder(session: string, request: { lineId: string; accountId: string; product: ProductCode; migrateFrom?: string }): Promise<string> {
+      const { providerOrderRef } = await post<{ providerOrderRef: string }>(session, 'Provider', '/provider/orders', {
         ...request,
         type: request.migrateFrom ? 'MIGRATE_DATA_MIGRATE_VOICE' : 'PROVIDE_VOICE_AND_DATA',
       });
@@ -64,59 +65,59 @@ export function createActivities(downstreamUrl: string) {
       return providerOrderRef;
     },
 
-    async ceaseVoiceAndDataOrder(providerOrderRef: string): Promise<string> {
-      await post('Provider', `/provider/orders/${providerOrderRef}/cease`, {});
+    async ceaseVoiceAndDataOrder(session: string, providerOrderRef: string): Promise<string> {
+      await post(session, 'Provider', `/provider/orders/${providerOrderRef}/cease`, {});
       log.info('cease sent to provider', { providerOrderRef });
       return providerOrderRef;
     },
 
     // Logistics: kit sent to the customer, and collected again if the line is cancelled.
-    async dispatchKit(request: { lineId: string; stepId: string; item: string }): Promise<string> {
-      const { consignmentRef } = await post<{ consignmentRef: string }>('Logistics', '/logistics/consignments', request);
+    async dispatchKit(session: string, request: { lineId: string; stepId: string; item: string }): Promise<string> {
+      const { consignmentRef } = await post<{ consignmentRef: string }>(session, 'Logistics', '/logistics/consignments', request);
       log.info('kit dispatched', { line: request.lineId, item: request.item, consignmentRef });
       return consignmentRef;
     },
 
-    async recallKit(consignmentRef: string): Promise<string> {
-      await post('Logistics', `/logistics/consignments/${consignmentRef}/recall`, {});
+    async recallKit(session: string, consignmentRef: string): Promise<string> {
+      await post(session, 'Logistics', `/logistics/consignments/${consignmentRef}/recall`, {});
       log.info('kit recall booked', { consignmentRef });
       return consignmentRef;
     },
 
     // Field engineering.
-    async bookEngineerVisit(request: { lineId: string; stepId: string; job: string }): Promise<string> {
-      const { visitRef } = await post<{ visitRef: string }>('Engineering', '/engineering/visits', request);
+    async bookEngineerVisit(session: string, request: { lineId: string; stepId: string; job: string }): Promise<string> {
+      const { visitRef } = await post<{ visitRef: string }>(session, 'Engineering', '/engineering/visits', request);
       log.info('engineer visit booked', { line: request.lineId, visitRef });
       return visitRef;
     },
 
-    async cancelEngineerVisit(visitRef: string): Promise<string> {
-      await post('Engineering', `/engineering/visits/${visitRef}/cancel`, {});
+    async cancelEngineerVisit(session: string, visitRef: string): Promise<string> {
+      await post(session, 'Engineering', `/engineering/visits/${visitRef}/cancel`, {});
       log.info('engineer visit cancelled', { visitRef });
       return visitRef;
     },
 
     // Partners such as Netflix, whose account is created by us and acknowledged by them.
-    async activatePartnerAccount(request: { lineId: string; partner: string }): Promise<string> {
-      const { partnerRef } = await post<{ partnerRef: string }>('Partner', '/partner/accounts', request);
+    async activatePartnerAccount(session: string, request: { lineId: string; partner: string }): Promise<string> {
+      const { partnerRef } = await post<{ partnerRef: string }>(session, 'Partner', '/partner/accounts', request);
       log.info('partner account requested', { line: request.lineId, partner: request.partner, partnerRef });
       return partnerRef;
     },
 
-    async deactivatePartnerAccount(partnerRef: string): Promise<string> {
-      await post('Partner', `/partner/accounts/${partnerRef}/deactivate`, {});
+    async deactivatePartnerAccount(session: string, partnerRef: string): Promise<string> {
+      await post(session, 'Partner', `/partner/accounts/${partnerRef}/deactivate`, {});
       log.info('partner account deactivated', { partnerRef });
       return partnerRef;
     },
 
     // Billing. A line is billed from the moment it activates until it's ceased, and never before.
-    async startBilling(request: { lineId: string; accountId: string; product: ProductCode }): Promise<void> {
-      await post('Billing', '/billing/subscriptions', request);
+    async startBilling(session: string, request: { lineId: string; accountId: string; product: ProductCode }): Promise<void> {
+      await post(session, 'Billing', '/billing/subscriptions', request);
       log.info('billing started', { line: request.lineId });
     },
 
-    async stopBilling(lineId: string): Promise<void> {
-      await post('Billing', `/billing/subscriptions/${lineId}/stop`, {});
+    async stopBilling(session: string, lineId: string): Promise<void> {
+      await post(session, 'Billing', `/billing/subscriptions/${lineId}/stop`, {});
       log.info('billing stopped', { line: lineId });
     },
   };
