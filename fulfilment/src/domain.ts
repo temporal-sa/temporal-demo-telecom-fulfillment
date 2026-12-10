@@ -91,7 +91,7 @@ export interface Route {
 // Activity that loads a route, so a line never starts on a route it can't run.
 export function routeProblems(route: Route): string[] {
   const problems: string[] = [];
-  if (!(route.product in PRODUCTS)) problems.push(`unknown product ${route.product}`);
+  if (!Object.hasOwn(PRODUCTS, route.product)) problems.push(`unknown product ${route.product}`);
   if (!Array.isArray(route.stages) || route.stages.length === 0) problems.push('a route needs at least one stage');
   const ids = new Set<string>();
   let accepted = 0;
@@ -105,11 +105,11 @@ export function routeProblems(route: Route): string[] {
       if (!step.name) problems.push(`step "${step.id}" needs a name`);
       if (!step.action && !step.waitFor) problems.push(`step "${step.id}" needs an action, a waitFor, or both`);
       if (step.action && !ACTIONS.includes(step.action)) problems.push(`step "${step.id}": unknown action ${step.action}`);
-      if (step.waitFor && !(step.waitFor in EVENTS)) problems.push(`step "${step.id}": unknown event ${step.waitFor}`);
+      if (step.waitFor && !Object.hasOwn(EVENTS, step.waitFor)) problems.push(`step "${step.id}": unknown event ${step.waitFor}`);
       if (step.undo && (!step.action || UNDO_OF[step.action] !== step.undo.action)) {
         problems.push(`step "${step.id}": the undo for ${step.action ?? 'a gate'} must be ${step.action ? UNDO_OF[step.action] : 'left out'}`);
       }
-      if (step.undo?.waitFor && !(step.undo.waitFor in EVENTS)) problems.push(`step "${step.id}": unknown undo event ${step.undo.waitFor}`);
+      if (step.undo?.waitFor && !Object.hasOwn(EVENTS, step.undo.waitFor)) problems.push(`step "${step.id}": unknown undo event ${step.undo.waitFor}`);
       if (step.accepted) {
         accepted++;
         if (!step.action) problems.push(`step "${step.id}" is marked accepted but has no action`);
