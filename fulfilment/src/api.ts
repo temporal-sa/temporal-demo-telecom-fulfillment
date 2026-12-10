@@ -248,12 +248,73 @@ declare module 'fastify' {
   }
 }
 
-const app = Fastify({ logger: false });
+// --- Abuse bounds ----------------------------------------------------------------------------------
+
+// The hosted console is public, so the API bounds what one browser, and everyone together, can ask
+// of Temporal and the simulated systems. A sandbox is free to mint (a request without the cookie
+// gets one), so the per-sandbox limits keep one tab honest and the global ones bound a script that
+// mints sandboxes. The console polls every 1.5 s, about 40 reads a minute per open tab.
+const WINDOW_MS = 60_000;
+const LIMITS = {
+  sandboxReads: 240,
+  sandboxWrites: 60,
+  reads: 6_000,
+  writes: 600,
+  orders: 120,
+};
+// Running customers per sandbox. The console lists at most LIST_LIMIT of them.
+const MAX_CUSTOMERS = 20;
+// The size of one route.
+const MAX_STAGES = 12;
+const MAX_STEPS = 40;
+const MAX_TEXT = 200;
+
+const windows = new Map<string, { start: number; count: number }>();
+
+// A fixed one-minute window per key. True while the key is within its limit.
+function allow(key: string, limit: number): boolean {
+  const now = Date.now();
+  let window = windows.get(key);
+  if (!window || now - window.start >= WINDOW_MS) {
+    window = { start: now, count: 0 };
+    windows.delete(key);
+    windows.set(key, window);
+  }
+  window.count++;
+  // Forget windows that have ended, oldest first, so the map stays small.
+  for (const [oldKey, old] of windows) {
+    if (now - old.start < WINDOW_MS) break;
+    windows.delete(oldKey);
+  }
+  return window.count <= limit;
+}
+
+function tooMany(reply: FastifyReply) {
+  return reply.code(429).header('retry-after', '60').send({ error: 'Too many requests. Wait a minute and try again.' });
+}
+
+const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
 app.decorateRequest('sandbox', '');
 
 // Every console request belongs to the browser's sandbox; a browser without one gets one here.
 app.addHook('onRequest', async (request, reply) => {
-  if (request.url.startsWith('/api/') && request.url !== '/api/health') request.sandbox = sandboxOf(request, reply);
+  if (!request.url.startsWith('/api/') || request.url === '/api/health') return;
+  request.sandbox = sandboxOf(request, reply);
+  const write = request.method !== 'GET';
+  const sandboxOk = write ? allow(`w:${request.sandbox}`, LIMITS.sandboxWrites) : allow(`r:${request.sandbox}`, LIMITS.sandboxReads);
+  const globalOk = write ? allow('w', LIMITS.writes) : allow('r', LIMITS.reads);
+  if (!sandboxOk || !globalOk) return tooMany(reply);
+});
+
+// Unexpected failures answer with a generic message: no Temporal or internal details reach the
+// browser. Client errors Fastify raises (a malformed or oversized body) keep their status.
+app.setErrorHandler((err: { statusCode?: number; message?: string }, request, reply) => {
+  const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
+  if (status === 500) {
+    console.log(`level=ERROR msg="api request failed" method=${request.method} path=${JSON.stringify(request.url)} error=${JSON.stringify(String(err.message))}`);
+    return reply.code(500).send({ error: 'Something went wrong. Try again in a moment.' });
+  }
+  return reply.code(status).send({ error: status === 413 ? 'request body too large' : 'malformed request' });
 });
 
 app.addHook('onResponse', async (request, reply) => {
@@ -306,11 +367,27 @@ app.post<{ Body: { accountId: string; orderId: string; items: OrderItem[]; bundl
     if (!ACCOUNT_ID.test(accountId ?? '') || !ORDER_ID.test(orderId ?? '')) {
       return reply.code(400).send({ error: 'accountId must look like ACC-123456 and orderId like ORD-XXXXXX' });
     }
-    const badItem = (items ?? []).find((item) =>
-      item.type === 'ADD' ? !(item.product in PRODUCTS) || (item.replaces !== undefined && !LINE_ID.test(item.replaces)) : item.type !== 'CEASE' || !LINE_ID.test(item.lineId),
-    );
-    if (!Array.isArray(items) || badItem || (bundleBehaviour !== undefined && !['REVERT', 'PROVIDE'].includes(bundleBehaviour))) {
+    const badItem = (item: OrderItem) =>
+      typeof item !== 'object' || item === null ||
+      (item.type === 'ADD'
+        ? typeof item.product !== 'string' || !Object.hasOwn(PRODUCTS, item.product) || (item.replaces !== undefined && !LINE_ID.test(String(item.replaces)))
+        : item.type !== 'CEASE' || !LINE_ID.test(String(item.lineId)));
+    if (
+      !Array.isArray(items) ||
+      items.length > Object.keys(PRODUCTS).length * 2 ||
+      items.some(badItem) ||
+      (bundleBehaviour !== undefined && !['REVERT', 'PROVIDE'].includes(bundleBehaviour))
+    ) {
       return reply.code(400).send({ error: 'items must be ADD {product, replaces?} or CEASE {lineId}; bundleBehaviour REVERT or PROVIDE' });
+    }
+    if (!allow('orders', LIMITS.orders)) return tooMany(reply);
+    // A new customer starts a portfolio; a sandbox holds a bounded number of them.
+    const existing = await describe(portfolioWorkflowId(request.sandbox, accountId));
+    if (existing?.status.name !== 'RUNNING') {
+      const { count } = await client.workflow.count(portfoliosQuery(request.sandbox));
+      if (count >= MAX_CUSTOMERS) {
+        return reply.code(409).send({ error: `this sandbox already has ${MAX_CUSTOMERS} customers; order for one of them, or reset the sandbox` });
+      }
     }
     const startPortfolio = new WithStartWorkflowOperation<typeof portfolio>('portfolio', {
       workflowId: portfolioWorkflowId(request.sandbox, accountId),
@@ -343,7 +420,7 @@ app.post<{ Body: { accountId: string; orderId: string; items: OrderItem[]; bundl
 app.post<{ Params: { lineId: string }; Body: { type: EventName } }>('/api/lines/:lineId/events', async (request, reply) => {
   const { lineId } = request.params;
   const type = request.body?.type;
-  if (!LINE_ID.test(lineId) || !(type in EVENTS)) {
+  if (!LINE_ID.test(lineId) || typeof type !== 'string' || !Object.hasOwn(EVENTS, type)) {
     return reply.code(400).send({ error: `type must be one of ${Object.keys(EVENTS).join(', ')}` });
   }
   for (const workflowId of [lineWorkflowId(request.sandbox, lineId), ceaseWorkflowId(request.sandbox, lineId)]) {
@@ -376,6 +453,23 @@ app.post<{ Params: { lineId: string }; Body: { version: number; compensate: bool
 app.post<{ Params: { product: ProductCode }; Body: Pick<Route, 'description' | 'stages'> }>('/api/routes/:product', async (request, reply) => {
   const { product } = request.params;
   const { description, stages } = request.body ?? {};
+  if (!Object.hasOwn(PRODUCTS, product)) return reply.code(404).send({ error: `unknown product ${product}` });
+  const texts = (Array.isArray(stages) ? stages : []).flatMap((stage) => [
+    stage?.name,
+    ...(Array.isArray(stage?.steps) ? stage.steps.flatMap((step) => [step?.id, step?.name]) : []),
+  ]);
+  if (
+    typeof description !== 'string' ||
+    description.length > MAX_TEXT ||
+    !Array.isArray(stages) ||
+    stages.length > MAX_STAGES ||
+    stages.reduce((n, stage) => n + (Array.isArray(stage?.steps) ? stage.steps.length : 0), 0) > MAX_STEPS ||
+    texts.some((text) => typeof text !== 'string' || text.length > MAX_TEXT)
+  ) {
+    return reply.code(400).send({
+      error: `a route needs a description and at most ${MAX_STAGES} stages and ${MAX_STEPS} steps, each named in at most ${MAX_TEXT} characters`,
+    });
+  }
   const problems = routeProblems({ product, version: 0, description, stages });
   if (problems.length > 0) return reply.code(400).send({ error: problems.join('; '), problems });
   try {
