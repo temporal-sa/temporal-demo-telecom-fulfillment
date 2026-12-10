@@ -83,9 +83,13 @@ const now = () => new Date().toISOString();
 const SANDBOX_HEADER = 'x-fulfilment-sandbox';
 const SANDBOX_KEY = /^[0-9a-f]{16}$/;
 // A sandbox's Workflows close 24 hours after it starts, so one idle this long has nothing left that
-// calls it. The cap bounds memory if many browsers come and go within that time.
+// calls it, and it is dropped. The cap bounds memory if many browsers come and go within that time:
+// at the cap a new sandbox is refused rather than an active one dropped, so a flood of new browsers
+// can't wipe the systems out from under another browser's running lines.
 const SANDBOX_IDLE_MS = 25 * 60 * 60 * 1000;
-const SANDBOX_LIMIT = 1_000;
+const SANDBOX_LIMIT = 2_000;
+// Published versions per product in one sandbox.
+const ROUTE_VERSION_LIMIT = 50;
 
 interface Sandbox {
   lastUsed: number;
@@ -118,15 +122,23 @@ function freshSandbox(): Sandbox {
 // Least recently used first: a Map keeps insertion order, and every use re-inserts the sandbox.
 const sandboxes = new Map<string, Sandbox>();
 
-function sandboxFor(key: string): Sandbox {
-  const sandbox = sandboxes.get(key) ?? freshSandbox();
+// The caller's sandbox. A read of a sandbox that doesn't exist yet sees a fresh one without keeping
+// it, so only a change (an order's first Activity, a switch, a route, a reset) takes up room.
+// Undefined when a new sandbox is needed and the cap is reached.
+function sandboxFor(key: string, create: boolean): Sandbox | undefined {
+  for (const [oldest, { lastUsed }] of sandboxes) {
+    if (Date.now() - lastUsed < SANDBOX_IDLE_MS) break;
+    sandboxes.delete(oldest);
+  }
+  let sandbox = sandboxes.get(key);
+  if (!sandbox) {
+    if (!create) return freshSandbox();
+    if (sandboxes.size >= SANDBOX_LIMIT) return undefined;
+    sandbox = freshSandbox();
+  }
   sandbox.lastUsed = Date.now();
   sandboxes.delete(key);
   sandboxes.set(key, sandbox);
-  for (const [oldest, { lastUsed }] of sandboxes) {
-    if (sandboxes.size <= SANDBOX_LIMIT && Date.now() - lastUsed < SANDBOX_IDLE_MS) break;
-    sandboxes.delete(oldest);
-  }
   return sandbox;
 }
 
@@ -148,7 +160,9 @@ app.addHook('onRequest', async (request, reply) => {
   if (typeof key !== 'string' || !SANDBOX_KEY.test(key)) {
     return reply.code(400).send({ error: `every call needs a ${SANDBOX_HEADER} header naming its sandbox` });
   }
-  request.sandbox = sandboxFor(key);
+  const sandbox = sandboxFor(key, request.method !== 'GET');
+  if (!sandbox) return reply.code(503).send({ error: 'the simulated systems are full; try again later' });
+  request.sandbox = sandbox;
 });
 
 // Applies the system's simulated health in the caller's sandbox before its handler runs.
@@ -203,6 +217,9 @@ app.register(async (catalogue) => {
       const { routes } = request.sandbox;
       const versions = routes.filter((r) => r.product === product);
       if (versions.length === 0) return reply.code(404).send({ error: `unknown product ${product}` });
+      if (versions.length >= ROUTE_VERSION_LIMIT) {
+        return reply.code(409).send({ error: `${product} already has ${ROUTE_VERSION_LIMIT} versions; reset the sandbox to start again` });
+      }
       const route = { product, version: versions.at(-1)!.version + 1, description: request.body.description, stages: request.body.stages, publishedAt: now() };
       routes.push(route);
       return route;
