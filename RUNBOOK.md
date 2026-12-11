@@ -12,11 +12,11 @@ The full story is in [docs/story.md](docs/story.md).
 
 ## Open the demo
 
-Open the demo from its entry in the demo catalog. The hosted console is public: anyone with the link can use it without signing in.
+Open the demo from its entry in the demo catalog. The hosted console asks you to sign in with your Temporal account.
 
 - **Your browser has a sandbox of its own.** A cookie gives each browser its own customers, product routes and simulated downstream systems. Nobody else sees your customers, and nobody else's Failing switch, route version or **Reset sandbox** reaches yours. A second browser, or a private window, starts with an empty sandbox. Each customer's Workflows close by themselves 24 hours after its first order.
-- **The Temporal UI.** The console's **Open … in Temporal UI** links open the demo's public, read-only Temporal UI. It shows every visitor's Workflows in the demo's namespace; yours carry your sandbox key in their IDs (`portfolio-<key>-ACC-…`, `line-<key>-ORD-…`).
-- **Beat 7 needs a crashable environment.** Stopping the Worker is done from the catalog: create a crashable environment from the demo's catalog entry (it needs sign-in), and use its **Crash workers** and **Scale down workers** controls. It's your own copy of the demo, on its own Temporal dev server, so you can run the whole walkthrough there.
+- **The Temporal UI.** The console's **Open … in Temporal UI** links open the demo's namespace in Temporal Cloud (sign-in required). It shows every visitor's Workflows in the demo's namespace; yours carry your sandbox key in their IDs (`portfolio-<key>-ACC-…`, `line-<key>-ORD-…`).
+- **Beat 7 needs a crashable environment.** Stopping the Worker is done from the catalog: create a crashable environment from the demo's catalog entry and use its **Crash workers** and **Scale down workers** controls. It's your own copy of the demo, on its own Temporal dev server, so you can run the whole walkthrough there.
 
 1. Open the console, and open **Downstream systems** in the header.
 2. If your sandbox has customers from a rehearsal, click **Reset sandbox**. This also puts every route back to v1.
